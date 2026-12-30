@@ -39,6 +39,9 @@
 	const MAX_UPLOAD_SOURCE = 25 * 1024 * 1024;
 	const POST_MODE_LABELS = Object.freeze({ all: 'Everyone', mods: 'Moderators only', none: 'Read only' });
 	const MAX_PUBLIC_CHANNELS = 30;
+	const KLIPY_API_BASE = 'https://api.klipy.com/api/v1';
+	const KLIPY_MEDIA_HOSTS = Object.freeze(['static.klipy.com', 'static1.klipy.com', 'static2.klipy.com']);
+	const KLIPY_CUSTOMER_KEY = 'humming-chat-klipy-customer';
 	const PUBLIC_SERVER_NAME = 'HummingChat';
 	const PUBLIC_MOD_USERNAME = 'hummingbird-9';
 	const RESTRICTED_CHANNEL_ID = 'website-updates';
@@ -434,6 +437,7 @@
 	const messageInput = document.getElementById('chatMessage');
 	const sendBtn = document.getElementById('chatSend');
 	const emojiBtn = document.getElementById('chatEmojiBtn');
+	const gifBtn = document.getElementById('chatGifBtn');
 	const attachBtn = document.getElementById('chatAttachBtn');
 	const attachInput = document.getElementById('chatAttachInput');
 	const attachPreview = document.getElementById('chatAttachPreview');
@@ -454,7 +458,7 @@
 		!guestHint || !dmSection || !dmList || !dmSearchWrap || !dmSearchInput || !serverSection || !serverList || !inviteSection || !inviteList ||
 		!refreshBtn || !newDmBtn || !newServerBtn || !roomView || !titleEl || !subtitleEl || !inviteBtn ||
 		!channelSettingsBtn || !serverSettingsBtn || !panelView || !panelTitle || !panelSubtitle || !panelBody ||
-		!panelBack || !messageList || !emptyEl || !form || !messageInput || !sendBtn || !emojiBtn || !attachBtn || !attachInput || !attachPreview ||
+		!panelBack || !messageList || !emptyEl || !form || !messageInput || !sendBtn || !emojiBtn || !gifBtn || !attachBtn || !attachInput || !attachPreview ||
 		!replyBanner || !replyName || !replyText || !replyCancel || !composerLock || !statusEl || !noteEl ||
 		!modal || !modalClose || !modalTitle || !modalText || !modalBody) return;
 	const composerArea = form.closest('.chat-composer-area');
@@ -491,6 +495,10 @@
 	let editDraft = '';
 	let emojiPop = null;
 	let emojiPopCleanup = null;
+	let gifPop = null;
+	let gifPopCleanup = null;
+	let gifConfigCache = null;
+	let gifSearchTimer = 0;
 	let pendingAttachment = null;
 	let attachBusy = false;
 	let suggestPop = null;
@@ -847,6 +855,10 @@
 		const info = currentChannelInfo();
 		const allowed = canPostHere() && info.media;
 		attachBtn.disabled = messageInput.disabled || !allowed || attachBusy;
+		gifBtn.disabled = messageInput.disabled || !allowed || attachBusy;
+		if (!info.media && info.name) gifBtn.title = 'GIFs are turned off in #' + info.name;
+		else if (!canPostHere()) gifBtn.title = 'You cannot post in this channel';
+		else gifBtn.title = 'Insert GIF';
 		if (!info.media && info.name) attachBtn.title = 'Image attachments are turned off in #' + info.name;
 		else if (!canPostHere()) attachBtn.title = 'You cannot post in this channel';
 		else attachBtn.title = 'Add an image (up to ' + mediaLimitMb() + ' MB)';
@@ -916,6 +928,7 @@
 		if (!message) return '';
 		if (message.explicit === true && !showExplicitWords) return 'Hidden message';
 		const text = String(message.text || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+		if (!text && message.gif) return 'GIF';
 		if (!text && message.image) return 'Photo';
 		return text;
 	}
@@ -1066,6 +1079,7 @@
 
 	function openEmojiPicker(anchor, onPick) {
 		closeEmojiPicker();
+		closeGifPicker();
 		if (!anchor) return;
 		const pop = el('div', 'chat-emoji-pop');
 		pop.id = 'chatEmojiPop';
@@ -1257,6 +1271,376 @@
 		try {
 			messageInput.setSelectionRange(position, position);
 		} catch (_) {}
+	}
+
+	function closeGifPicker() {
+		if (gifSearchTimer) {
+			window.clearTimeout(gifSearchTimer);
+			gifSearchTimer = 0;
+		}
+		if (gifPopCleanup) {
+			const cleanup = gifPopCleanup;
+			gifPopCleanup = null;
+			try {
+				cleanup();
+			} catch (_) {}
+		}
+		if (gifPop) {
+			gifPop.remove();
+			gifPop = null;
+		}
+	}
+
+	function klipyMediaUrl(path) {
+		if (typeof path !== 'string' || !path) return '';
+		try {
+			const parsed = new URL(path);
+			if (parsed.protocol !== 'https:' || !KLIPY_MEDIA_HOSTS.includes(parsed.hostname)) return '';
+			return path;
+		} catch (_) {
+			return '';
+		}
+	}
+
+	function klipyCustomerId() {
+		try {
+			let id = localStorage.getItem(KLIPY_CUSTOMER_KEY) || '';
+			if (!/^[a-zA-Z0-9_-]{8,64}$/.test(id)) {
+				id = typeof crypto.randomUUID === 'function'
+					? crypto.randomUUID()
+					: 'c-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
+				localStorage.setItem(KLIPY_CUSTOMER_KEY, id);
+			}
+			return id;
+		} catch (_) {
+			return '';
+		}
+	}
+
+	function loadGifConfig() {
+		if (!gifConfigCache) {
+			gifConfigCache = api('/gifs/config').then(data => {
+				if (!data || data.enabled !== true || typeof data.key !== 'string' || !data.key) return { enabled: false, key: '' };
+				return { enabled: true, key: data.key };
+			}).catch(error => {
+				gifConfigCache = null;
+				throw error;
+			});
+		}
+		return gifConfigCache;
+	}
+
+	async function fetchKlipyPage(config, query, page, signal) {
+		const q = String(query || '').trim();
+		const params = new URLSearchParams({ page: String(page), per_page: '24' });
+		if (q) params.set('q', q);
+		const cid = klipyCustomerId();
+		if (cid) params.set('customer_id', cid);
+		const region = String(navigator.language || '').split('-')[1];
+		if (region) params.set('locale', region.toLowerCase());
+		const url = KLIPY_API_BASE + '/' + encodeURIComponent(config.key) + '/gifs/' + (q ? 'search' : 'trending') + '?' + params.toString();
+		const response = await fetch(url, { headers: { Accept: 'application/json' }, signal });
+		if (!response.ok) {
+			const error = new Error(response.status === 429 ? 'GIF search is busy. Try again in a moment.' : 'Could not load GIFs.');
+			error.status = response.status;
+			throw error;
+		}
+		const body = await response.json();
+		const data = body && body.data && typeof body.data === 'object' ? body.data : {};
+		return { items: Array.isArray(data.data) ? data.data : [], hasNext: data.has_next === true };
+	}
+
+	function klipyGifFile(gif, sizes, formats) {
+		const file = gif && gif.file && typeof gif.file === 'object' ? gif.file : {};
+		for (const size of sizes) {
+			const group = file[size];
+			if (!group || typeof group !== 'object') continue;
+			for (const format of formats) {
+				const item = group[format];
+				if (item && klipyMediaUrl(item.url)) return item;
+			}
+		}
+		return null;
+	}
+
+	function sendGif(gif, media, config, query) {
+		if (!gif || !media) return;
+		if (!isOpen()) {
+			showNote('Chat is offline. Try again when it reconnects.', true);
+			return;
+		}
+		const info = currentChannelInfo();
+		if (!canPostHere()) {
+			showNote(info.postMode === 'none' ? '#' + info.name + ' is read-only.' : 'Only moderators can post in #' + info.name + '.', true);
+			return;
+		}
+		if (!info.media) {
+			showNote('GIFs are turned off' + (info.name ? ' in #' + info.name : '') + '.', true);
+			return;
+		}
+		if (!me) {
+			promptLoginFor('send GIFs');
+			return;
+		}
+		if (pendingAttachment) {
+			showNote('Send or remove the image you attached first.', true);
+			return;
+		}
+		if (attachBusy) return;
+		const id = typeof crypto.randomUUID === 'function'
+			? crypto.randomUUID()
+			: 'm-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
+		const activeReply = replyTarget ? { ...replyTarget } : null;
+		const payload = {
+			type: 'message',
+			id,
+			text: '',
+			gif: {
+				url: media.url,
+				width: Math.max(1, Math.round(Number(media.width) || 0)),
+				height: Math.max(1, Math.round(Number(media.height) || 0)),
+				title: String(gif.title || '').slice(0, 120),
+				slug: String(gif.slug || '').slice(0, 80)
+			}
+		};
+		if (activeReply) payload.replyTo = activeReply.id;
+		if (showExplicitWords) payload.explicit = true;
+		try {
+			socket.send(JSON.stringify(payload));
+		} catch (_) {
+			showNote('Chat is offline. Try again when it reconnects.', true);
+			return;
+		}
+		ownIds.add(id);
+		if (ownIds.size > 500) ownIds.delete(ownIds.values().next().value);
+		pending.set(id, { text: '', reply: activeReply });
+		clearReplyTarget();
+		showNote(DEFAULT_NOTE);
+		updateSendState();
+		closeGifPicker();
+		if (!messageInput.disabled) messageInput.focus();
+		try {
+			const slug = String(gif.slug || '');
+			if (config && config.key && slug) {
+				fetch(KLIPY_API_BASE + '/' + encodeURIComponent(config.key) + '/gifs/share/' + encodeURIComponent(slug), {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ customer_id: klipyCustomerId(), q: String(query || '').trim() }),
+					keepalive: true
+				}).catch(() => {});
+			}
+		} catch (_) {}
+	}
+
+	function openGifPicker(anchor) {
+		closeEmojiPicker();
+		closeGifPicker();
+		if (!anchor) return;
+		const pop = el('div', 'chat-emoji-pop chat-gif-pop');
+		pop.id = 'chatGifPop';
+		pop.setAttribute('role', 'dialog');
+		pop.setAttribute('aria-label', 'Pick a GIF');
+		const searchRow = el('div', 'chat-emoji-search-row');
+		const searchInput = el('input', 'chat-emoji-search chat-gif-search');
+		searchInput.type = 'search';
+		searchInput.placeholder = 'Search KLIPY';
+		searchInput.maxLength = 60;
+		searchInput.autocomplete = 'off';
+		searchInput.spellcheck = false;
+		searchInput.setAttribute('aria-label', 'Search KLIPY');
+		const searchClear = el('button', 'chat-emoji-search-clear');
+		searchClear.type = 'button';
+		searchClear.append(closeIcon(14));
+		searchClear.title = 'Clear search';
+		searchClear.setAttribute('aria-label', 'Clear search');
+		searchClear.hidden = true;
+		searchRow.append(searchInput, searchClear);
+		const status = el('p', 'chat-emoji-status');
+		status.hidden = true;
+		const grid = el('div', 'chat-gif-grid');
+		const footer = el('div', 'chat-gif-footer');
+		const credit = el('a', '', 'Powered by KLIPY');
+		credit.href = 'https://klipy.com';
+		credit.target = '_blank';
+		credit.rel = 'noopener noreferrer';
+		footer.append(credit);
+		pop.append(searchRow, status, grid, footer);
+		document.body.append(pop);
+
+		let config = null;
+		let query = '';
+		let page = 1;
+		let hasNext = false;
+		let loading = false;
+		let loadedOnce = false;
+		let requestSeq = 0;
+		let abort = null;
+		let disposed = false;
+
+		const setStatus = text => {
+			status.hidden = !text;
+			status.textContent = text || '';
+		};
+
+		const renderItem = gif => {
+			const preview = klipyGifFile(gif, ['sm', 'xs', 'md'], ['webp', 'gif']) || klipyGifFile(gif, ['sm', 'xs', 'md'], ['jpg']);
+			if (!preview) return null;
+			const btn = el('button', 'chat-gif-item');
+			btn.type = 'button';
+			btn.title = gif.title || 'GIF';
+			btn.setAttribute('aria-label', 'Send ' + (gif.title || 'GIF'));
+			const img = el('img');
+			img.src = preview.url;
+			img.alt = gif.title || 'GIF';
+			img.loading = 'lazy';
+			img.decoding = 'async';
+			img.draggable = false;
+			btn.append(img);
+			btn.addEventListener('click', () => {
+				const media = klipyGifFile(gif, ['md', 'sm', 'hd'], ['webp', 'gif']);
+				if (!media) {
+					showNote('That GIF is not available. Pick another one.', true);
+					return;
+				}
+				sendGif(gif, media, config, query);
+			});
+			return btn;
+		};
+
+		const load = async reset => {
+			if (disposed) return;
+			if (!reset && (loading || !hasNext)) return;
+			if (reset) {
+				page = 1;
+				hasNext = false;
+				loadedOnce = false;
+				grid.replaceChildren();
+			}
+			loading = true;
+			const seq = ++requestSeq;
+			if (abort) {
+				try { abort.abort(); } catch (_) {}
+			}
+			abort = typeof AbortController === 'function' ? new AbortController() : null;
+			let timedOut = false;
+			const timer = abort ? window.setTimeout(() => {
+				timedOut = true;
+				try { abort.abort(); } catch (_) {}
+			}, 10000) : 0;
+			setStatus(loadedOnce ? 'Loading more GIFs…' : 'Loading GIFs…');
+			try {
+				if (!config) config = await loadGifConfig();
+				if (disposed || seq !== requestSeq) return;
+				if (!config.enabled) {
+					setStatus('GIF search is not set up yet.');
+					return;
+				}
+				const result = await fetchKlipyPage(config, query, page, abort ? abort.signal : undefined);
+				if (disposed || seq !== requestSeq) return;
+				const fragment = document.createDocumentFragment();
+				let added = 0;
+				for (const gif of result.items) {
+					const node = renderItem(gif);
+					if (!node) continue;
+					fragment.append(node);
+					added += 1;
+				}
+				grid.append(fragment);
+				hasNext = result.hasNext === true;
+				loadedOnce = true;
+				if (added > 0) page += 1;
+				const empty = grid.childElementCount === 0;
+				setStatus(empty ? (query.trim() ? 'No GIFs found for “' + query.trim() + '”' : 'No GIFs to show.') : '');
+			} catch (error) {
+				if (disposed || seq !== requestSeq) return;
+				setStatus(timedOut ? 'GIF search took too long. Try again.' : (error && error.message ? error.message : 'Could not load GIFs.'));
+			} finally {
+				if (timer) window.clearTimeout(timer);
+				if (seq === requestSeq) loading = false;
+			}
+		};
+
+		searchInput.addEventListener('input', () => {
+			query = searchInput.value || '';
+			searchClear.hidden = !query;
+			if (gifSearchTimer) window.clearTimeout(gifSearchTimer);
+			gifSearchTimer = window.setTimeout(() => {
+				gifSearchTimer = 0;
+				load(true);
+			}, 320);
+		});
+		searchInput.addEventListener('keydown', event => {
+			if (event.key !== 'Enter') return;
+			event.preventDefault();
+			if (gifSearchTimer) {
+				window.clearTimeout(gifSearchTimer);
+				gifSearchTimer = 0;
+			}
+			query = searchInput.value || '';
+			searchClear.hidden = !query;
+			load(true);
+		});
+		searchClear.addEventListener('click', () => {
+			query = '';
+			searchInput.value = '';
+			searchClear.hidden = true;
+			load(true);
+			searchInput.focus();
+		});
+		grid.addEventListener('scroll', () => {
+			if (loading || !hasNext) return;
+			if (grid.scrollTop + grid.clientHeight >= grid.scrollHeight - 140) load(false);
+		}, { passive: true });
+
+		const rect = anchor.getBoundingClientRect();
+		const pw = pop.offsetWidth || 360;
+		const ph = pop.offsetHeight || 440;
+		let left = rect.right - pw;
+		if (left < 8) left = rect.left;
+		left = Math.max(8, Math.min(window.innerWidth - pw - 8, left));
+		let top = rect.bottom + 6;
+		if (top + ph > window.innerHeight - 8) top = rect.top - ph - 6;
+		top = Math.max(8, top);
+		pop.style.left = Math.round(left) + 'px';
+		pop.style.top = Math.round(top) + 'px';
+		const onPointer = event => {
+			if (!pop.contains(event.target) && event.target !== anchor) closeGifPicker();
+		};
+		const onKey = event => {
+			if (event.key === 'Escape') {
+				event.preventDefault();
+				event.stopPropagation();
+				closeGifPicker();
+			}
+		};
+		const onResize = () => closeGifPicker();
+		const onScroll = event => {
+			if (event.target !== grid) closeGifPicker();
+		};
+		const timer = window.setTimeout(() => {
+			document.addEventListener('pointerdown', onPointer, true);
+			document.addEventListener('keydown', onKey);
+			window.addEventListener('resize', onResize);
+			window.addEventListener('scroll', onScroll, true);
+		}, 0);
+		gifPop = pop;
+		gifPopCleanup = () => {
+			disposed = true;
+			window.clearTimeout(timer);
+			if (gifSearchTimer) {
+				window.clearTimeout(gifSearchTimer);
+				gifSearchTimer = 0;
+			}
+			if (abort) {
+				try { abort.abort(); } catch (_) {}
+			}
+			document.removeEventListener('pointerdown', onPointer, true);
+			document.removeEventListener('keydown', onKey);
+			window.removeEventListener('resize', onResize);
+			window.removeEventListener('scroll', onScroll, true);
+		};
+		load(true);
+		searchInput.focus();
 	}
 
 	function onSuggestPointer(event) {
@@ -1688,23 +2072,28 @@
 	}
 
 	function buildMessagePhoto(message) {
-		if (typeof message.image !== 'string' || !message.image) return null;
-		const src = avatarSrc(message.image);
+		let src = '';
+		let isGif = false;
+		if (message.gif && typeof message.gif === 'object') {
+			src = klipyMediaUrl(message.gif.url);
+			isGif = Boolean(src);
+		}
+		if (!src && typeof message.image === 'string' && message.image) src = avatarSrc(message.image);
 		if (!src) return null;
 		const figure = el('div', 'chat-msg-media');
 		const btn = el('button', 'chat-msg-photo-btn');
 		btn.type = 'button';
-		btn.title = 'Open image';
-		const img = el('img', 'chat-msg-photo');
+		btn.title = isGif ? 'Open GIF' : 'Open image';
+		const img = el('img', 'chat-msg-photo' + (isGif ? ' chat-msg-gif' : ''));
 		img.src = src;
-		img.alt = 'Shared image';
+		img.alt = isGif ? (message.gif.title || 'Shared GIF') : 'Shared image';
 		img.loading = 'lazy';
 		img.decoding = 'async';
 		img.addEventListener('error', () => {
 			btn.disabled = true;
-			btn.replaceChildren(el('span', 'chat-msg-photo-error', 'Image could not load.'));
+			btn.replaceChildren(el('span', 'chat-msg-photo-error', isGif ? 'GIF could not load.' : 'Image could not load.'));
 		});
-		btn.addEventListener('click', () => openPhoto(message.image));
+		btn.addEventListener('click', () => openPhoto(isGif ? message.gif.url : message.image));
 		btn.append(img);
 		figure.append(btn);
 		return figure;
@@ -4827,7 +5216,13 @@
 	emojiBtn.addEventListener('click', () => {
 		if (messageInput.disabled) return;
 		closeEmojiSuggest();
+		closeGifPicker();
 		openEmojiPicker(emojiBtn, insertEmojiIntoMessage);
+	});
+	gifBtn.addEventListener('click', () => {
+		if (gifBtn.disabled || messageInput.disabled) return;
+		closeEmojiSuggest();
+		openGifPicker(gifBtn);
 	});
 	attachBtn.addEventListener('click', () => {
 		if (attachBtn.disabled) return;
@@ -4878,6 +5273,7 @@
 		const target = event.target instanceof Element ? event.target : null;
 		if (!target) return;
 		if (emojiPop && !target.closest('.chat-emoji-pop') && !target.closest('#chatEmojiBtn')) closeEmojiPicker();
+		if (gifPop && !target.closest('.chat-gif-pop') && !target.closest('#chatGifBtn')) closeGifPicker();
 		if (target.closest('#chatShell button, #chatShell textarea, #chatShell input, #chatShell select, #chatShell a, #chatModal button, #chatModal input, #chatModal a, .chat-emoji-pop button, .chat-emoji-pop input')) {
 			event.stopImmediatePropagation();
 		}
@@ -4891,6 +5287,7 @@
 	document.addEventListener('keydown', event => {
 		if (event.key !== 'Escape') return;
 		if (suggestPop) closeEmojiSuggest();
+		else if (gifPop) closeGifPicker();
 		else if (emojiPop) closeEmojiPicker();
 		else if (!modal.hidden) closeModal();
 		else if (!panelView.hidden) closePanel();

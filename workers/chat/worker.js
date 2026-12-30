@@ -54,6 +54,7 @@ const GUEST_ACCOUNT_NAME_MESSAGE = "That name belongs to an account. Log in with
 const GUEST_DUPLICATE_MESSAGE = "Someone in chat is already using that name. Pick another name.";
 const GUEST_SIGNUP_MESSAGE = "Someone in chat is using that name right now. Pick another username.";
 const BLOCKED_WORDS = Array.isArray(bannedWords.words) ? bannedWords.words : [];
+const GIF_MEDIA_HOSTS = Object.freeze(["static.klipy.com", "static1.klipy.com", "static2.klipy.com"]);
 
 const LEET = {
 	a: "a4@",
@@ -236,8 +237,34 @@ function cleanReplyText(message) {
 	if (!message) return "";
 	if (message.explicit === true) return "Hidden message";
 	const text = String(message.text ?? "").replace(/\s+/g, " ").trim().slice(0, 140);
+	if (!text && message.gif) return "GIF";
 	if (!text && message.image) return "Photo";
 	return text;
+}
+
+function klipyMediaUrl(value) {
+	if (typeof value !== "string") return "";
+	const raw = value.trim();
+	if (!raw || raw.length > 1200) return "";
+	try {
+		const url = new URL(raw);
+		if (url.protocol !== "https:" || !GIF_MEDIA_HOSTS.includes(url.hostname)) return "";
+		return raw;
+	} catch (_) {
+		return "";
+	}
+}
+
+function cleanGif(value) {
+	if (!value || typeof value !== "object") return null;
+	const url = klipyMediaUrl(value.url);
+	if (!url) return null;
+	const width = Math.min(4000, Math.max(0, Math.round(Number(value.width) || 0)));
+	const height = Math.min(4000, Math.max(0, Math.round(Number(value.height) || 0)));
+	if (!width || !height) return null;
+	const title = String(value.title ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+	const slug = typeof value.slug === "string" ? value.slug.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80) : "";
+	return { url, width, height, title, slug };
 }
 
 function cleanServerName(value) {
@@ -838,7 +865,13 @@ export class ChatRoom {
 		const id = cleanId(data.id);
 		const text = cleanText(data.text);
 		const imageId = cleanUid(String(data.imageId ?? ""));
-		if (!text && !imageId) {
+		const rawGif = data.gif !== undefined && data.gif !== null;
+		const gif = rawGif ? cleanGif(data.gif) : null;
+		if (rawGif && !gif) {
+			this.sendError(ws, "That GIF is not supported.", id);
+			return;
+		}
+		if (!text && !imageId && !gif) {
 			this.sendError(ws, "Write a message or add an image first.", id);
 			return;
 		}
@@ -885,6 +918,16 @@ export class ChatRoom {
 				return;
 			}
 		}
+		if (gif) {
+			if (!state.uid) {
+				this.sendError(ws, "Log in to send GIFs.", id);
+				return;
+			}
+			if (!rules.canMedia) {
+				this.sendError(ws, rules.mediaError || "Media attachments are turned off in that channel.", id);
+				return;
+			}
+		}
 		const blocked = text ? containsBlocked(text) : false;
 		if (blocked && data.explicit !== true) {
 			this.sendError(ws, FILTER_MESSAGE, id);
@@ -920,6 +963,7 @@ export class ChatRoom {
 			message.image = rules.image.url;
 			message.imageId = imageId;
 		}
+		if (gif) message.gif = gif;
 		if (blocked) message.explicit = true;
 		if (color) message.color = color;
 		if (font) message.font = font;
@@ -2071,6 +2115,12 @@ async function handleApi(request, env, url) {
 	const path = url.pathname.slice(4);
 	if (!path || path === "/ticket/redeem") {
 		return jsonResponse({ error: "Not found." }, 404);
+	}
+	if (request.method === "GET" && path === "/gifs/config") {
+		const key = typeof env.KLIPY_API_KEY === "string" ? env.KLIPY_API_KEY.trim() : "";
+		const response = jsonResponse(key ? { enabled: true, key } : { enabled: false });
+		for (const [name, value] of Object.entries(cors)) response.headers.set(name, value);
+		return response;
 	}
 	const stub = env.CHAT_DATA.get(env.CHAT_DATA.idFromName(DATA_NAME));
 	let response;
