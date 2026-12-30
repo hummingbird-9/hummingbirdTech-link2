@@ -60,7 +60,7 @@ jobs:
           mkdir -p ../source-site
           git archive FETCH_HEAD | tar -x -C ../source-site
           find . -mindepth 1 -maxdepth 1 ! -name '.git' ! -name 'CNAME' ! -name '.github' -exec rm -rf {} +
-          cp -a ../source-site/. .
+          tar -C ../source-site --exclude='./CNAME' --exclude='./.github' -cf - . | tar -xf - -C .
           test -f CNAME
           test -f .github/workflows/sync-link2.yml
           git add -A
