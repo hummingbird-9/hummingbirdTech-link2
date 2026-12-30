@@ -56,6 +56,9 @@
 	const TWEMOJI_ROOT = 'chat/twemoji/';
 	const TWEMOJI_SCRIPT = 'chat/twemoji.min.js?v=twemoji-14.0.2';
 	const RECENT_EMOJIS_KEY = 'humming-chat-recent-emojis';
+	const VOICE_VISUAL_KEY = 'humming-chat-voice-visual';
+	const VOICE_WAVE_BARS = 16;
+	const VOICE_SPECTRO_BANDS = 24;
 	const FALLBACK_EMOJI_CATEGORIES = Object.freeze([
 		{
 			id: 'smileys', label: 'Smileys', icon: '😀',
@@ -209,13 +212,6 @@
 		if (mode === 'mods') return channel && channel.restricted ? 'LOCKED' : 'MODS';
 		return '';
 	}
-	function channelModeHint(channel) {
-		const mode = channelPostMode(channel);
-		let text = mode === 'none' ? 'Read only' : mode === 'mods' ? (channel && channel.restricted ? 'Only ' + PUBLIC_MOD_USERNAME + ' can post' : 'Only moderators can post') : 'Everyone can post';
-		if (!channelMediaOn(channel)) text += ' · Images off';
-		return text;
-	}
-
 	function normalizePublicChannel(channel) {
 		if (!channel || typeof channel !== 'object') return null;
 		const id = typeof channel.id === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(channel.id) ? channel.id : '';
@@ -518,7 +514,15 @@
 		pcs: new Map(),
 		audios: new Map(),
 		offered: new Set(),
-		pendingCandidates: new Map()
+		pendingCandidates: new Map(),
+		visualStyle: loadVoiceVisualStyle(),
+		audioCtx: null,
+		analysers: new Map(),
+		nodes: new Map(),
+		histories: new Map(),
+		frames: 0,
+		lastResume: 0,
+		accentRgb: [127, 227, 161]
 	};
 
 	function el(tag, className = '', text) {
@@ -2568,12 +2572,11 @@
 				btn.type = 'button';
 				btn.dataset.roomKey = roomKey;
 				const isVoice = channelType(channel) === 'voice';
-				btn.title = isVoice ? ((channel.topic ? channel.topic + ' · ' : '') + 'Voice channel') : channelModeHint(channel);
+				btn.title = channel.name;
 				btn.append(channelIcon(channel), el('span', 'chat-room-name', channel.name));
 				const lockLabel = isVoice ? '' : channelLockLabel(channel);
 				if (lockLabel) {
 					const lock = el('span', 'chat-channel-lock', lockLabel);
-					lock.title = channelModeHint(channel);
 					btn.append(lock);
 				}
 				btn.addEventListener('click', () => {
@@ -2619,12 +2622,11 @@
 			btn.type = 'button';
 			btn.dataset.roomKey = roomKey;
 			const isVoice = channelType(channel) === 'voice';
-			btn.title = isVoice ? ((channel.topic ? channel.topic + ' · ' : '') + 'Voice channel') : ((channel.topic ? channel.topic + ' · ' : '') + channelModeHint(channel));
+			btn.title = channel.name;
 			btn.append(channelIcon(channel), el('span', 'chat-room-name', channel.name));
 			const lockLabel = isVoice ? '' : channelLockLabel(channel);
 			if (lockLabel) {
 				const lock = el('span', 'chat-channel-lock', lockLabel);
-				lock.title = channelModeHint(channel);
 				btn.append(lock);
 			}
 			btn.addEventListener('click', () => {
@@ -4561,6 +4563,275 @@
 		}
 	}
 
+	function loadVoiceVisualStyle() {
+		try {
+			return localStorage.getItem(VOICE_VISUAL_KEY) === 'spectrogram' ? 'spectrogram' : 'waveform';
+		} catch (_) {
+			return 'waveform';
+		}
+	}
+
+	function saveVoiceVisualStyle() {
+		try {
+			localStorage.setItem(VOICE_VISUAL_KEY, voice.visualStyle === 'spectrogram' ? 'spectrogram' : 'waveform');
+		} catch (_) {}
+	}
+
+	function parseCssRgb(value) {
+		const text = String(value || '').trim();
+		let match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(text);
+		if (match) {
+			let hex = match[1];
+			if (hex.length === 3) hex = hex.split('').map(ch => ch + ch).join('');
+			return [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
+		}
+		match = /^rgba?\(([^)]+)\)$/i.exec(text);
+		if (match) {
+			const parts = match[1].split(',').map(part => parseFloat(part));
+			if (parts.length >= 3 && parts.slice(0, 3).every(Number.isFinite)) {
+				return [Math.round(parts[0]), Math.round(parts[1]), Math.round(parts[2])];
+			}
+		}
+		match = /^color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*[\d.]+)?\)$/i.exec(text);
+		if (match) {
+			return [Math.round(parseFloat(match[1]) * 255), Math.round(parseFloat(match[2]) * 255), Math.round(parseFloat(match[3]) * 255)];
+		}
+		return null;
+	}
+
+	function resolveVoiceAccent() {
+		try {
+			for (const node of [document.body, document.documentElement]) {
+				const raw = getComputedStyle(node).getPropertyValue('--accent').trim();
+				const parsed = parseCssRgb(raw);
+				if (parsed) return parsed;
+			}
+			const probe = el('span');
+			probe.style.backgroundColor = 'var(--accent, #7fe3a1)';
+			probe.style.display = 'none';
+			document.body.append(probe);
+			const value = getComputedStyle(probe).backgroundColor;
+			probe.remove();
+			return parseCssRgb(value) || [127, 227, 161];
+		} catch (_) {
+			return [127, 227, 161];
+		}
+	}
+
+	function ensureVoiceAudioContext() {
+		if (voice.audioCtx && voice.audioCtx.state !== 'closed') return voice.audioCtx;
+		const Ctx = window.AudioContext || window.webkitAudioContext;
+		if (!Ctx) return null;
+		try {
+			voice.audioCtx = new Ctx();
+		} catch (_) {
+			voice.audioCtx = null;
+		}
+		return voice.audioCtx;
+	}
+
+	function resumeVoiceAudioContext() {
+		const ctx = voice.audioCtx;
+		if (!ctx || ctx.state !== 'suspended') return;
+		try {
+			const playing = ctx.resume();
+			if (playing && typeof playing.catch === 'function') playing.catch(() => {});
+		} catch (_) {}
+	}
+
+	function removeVoiceAnalyser(key) {
+		const entry = voice.analysers.get(key);
+		if (!entry) return;
+		try { entry.source.disconnect(); } catch (_) {}
+		try { entry.analyser.disconnect(); } catch (_) {}
+		voice.analysers.delete(key);
+	}
+
+	function setupVoiceAnalyser(key, stream) {
+		removeVoiceAnalyser(key);
+		const ctx = ensureVoiceAudioContext();
+		if (!ctx || !stream || typeof ctx.createMediaStreamSource !== 'function') return;
+		try {
+			const source = ctx.createMediaStreamSource(stream);
+			const analyser = ctx.createAnalyser();
+			analyser.fftSize = 256;
+			analyser.smoothingTimeConstant = 0.72;
+			source.connect(analyser);
+			voice.analysers.set(key, {
+				source,
+				analyser,
+				time: new Float32Array(analyser.fftSize),
+				freq: new Uint8Array(analyser.frequencyBinCount)
+			});
+		} catch (_) {}
+	}
+
+	function buildVoiceActivity(card, key) {
+		const wrap = el('div', 'chat-voice-activity');
+		wrap.setAttribute('aria-hidden', 'true');
+		let stored = voice.histories.get(key);
+		if (voice.visualStyle === 'spectrogram') {
+			const canvas = el('canvas', 'chat-voice-spectrogram');
+			canvas.width = 140;
+			canvas.height = 28;
+			wrap.append(canvas);
+			if (!stored || stored.kind !== 'spectrogram') {
+				stored = { kind: 'spectrogram', data: [] };
+				voice.histories.set(key, stored);
+			}
+			return {
+				root: wrap,
+				node: { key, kind: 'spectrogram', card, canvas, ctx: canvas.getContext('2d'), lastPaint: 0 }
+			};
+		}
+		const wave = el('div', 'chat-voice-waveform');
+		const bars = [];
+		for (let index = 0; index < VOICE_WAVE_BARS; index += 1) {
+			const bar = el('span', 'chat-voice-wave-bar');
+			bar.style.transform = 'scaleY(0.12)';
+			wave.append(bar);
+			bars.push(bar);
+		}
+		wrap.append(wave);
+		if (!stored || stored.kind !== 'waveform' || !stored.data || stored.data.length !== VOICE_WAVE_BARS) {
+			stored = { kind: 'waveform', data: new Float32Array(VOICE_WAVE_BARS) };
+			voice.histories.set(key, stored);
+		}
+		return {
+			root: wrap,
+			node: { key, kind: 'waveform', card, bars, heights: stored.data }
+		};
+	}
+
+	function stopVoiceMeter() {
+		if (voice.frames) cancelAnimationFrame(voice.frames);
+		voice.frames = 0;
+	}
+
+	function ensureVoiceMeter() {
+		if (!voice.joined || !isVoiceRoom() || !voice.nodes.size) {
+			stopVoiceMeter();
+			return;
+		}
+		if (!voice.frames) voice.frames = requestAnimationFrame(voiceMeterTick);
+	}
+
+	function voiceMeterTick(now) {
+		voice.frames = 0;
+		if (!voice.joined || !isVoiceRoom() || !voice.nodes.size) return;
+		updateVoiceMeterFrame(now);
+		voice.frames = requestAnimationFrame(voiceMeterTick);
+	}
+
+	function updateVoiceWaveform(node, timeData, silent) {
+		const count = node.bars.length;
+		let peak = 0;
+		let rms = 0;
+		if (timeData && timeData.length && !silent) {
+			let sum = 0;
+			for (let index = 0; index < timeData.length; index += 1) sum += timeData[index] * timeData[index];
+			rms = Math.sqrt(sum / timeData.length);
+			const size = Math.max(1, Math.floor(timeData.length / count));
+			for (let barIndex = 0; barIndex < count; barIndex += 1) {
+				let max = 0;
+				const start = barIndex * size;
+				const end = Math.min(timeData.length, start + size);
+				for (let sample = start; sample < end; sample += 1) {
+					const value = Math.abs(timeData[sample]);
+					if (value > max) max = value;
+				}
+				const target = Math.min(1, Math.pow(max * 7, 0.75));
+				const current = node.heights[barIndex];
+				const next = target > current ? current + (target - current) * 0.65 : current + (target - current) * 0.16;
+				node.heights[barIndex] = next;
+				node.bars[barIndex].style.transform = 'scaleY(' + Math.max(0.12, next).toFixed(3) + ')';
+				if (next > peak) peak = next;
+			}
+		} else {
+			for (let barIndex = 0; barIndex < count; barIndex += 1) {
+				const next = node.heights[barIndex] * 0.72;
+				node.heights[barIndex] = next;
+				node.bars[barIndex].style.transform = 'scaleY(' + Math.max(0.12, next).toFixed(3) + ')';
+				if (next > peak) peak = next;
+			}
+		}
+		const speaking = !silent && rms > 0.012 && peak > 0.16;
+		node.card.classList.toggle('is-speaking', speaking);
+	}
+
+	function updateVoiceSpectrogram(node, freqData, silent, now) {
+		const canvas = node.canvas;
+		const ctx = node.ctx;
+		if (!ctx) return;
+		if (!node.lastPaint) node.lastPaint = now;
+		if (now - node.lastPaint < 60) return;
+		node.lastPaint = now;
+		const width = canvas.width;
+		const height = canvas.height;
+		try {
+			ctx.globalCompositeOperation = 'copy';
+			ctx.drawImage(canvas, -1, 0);
+			ctx.globalCompositeOperation = 'source-over';
+		} catch (_) {}
+		const accent = voice.accentRgb || [127, 227, 161];
+		const bands = VOICE_SPECTRO_BANDS;
+		const usable = freqData ? Math.min(freqData.length - 1, 104) : 0;
+		let level = 0;
+		for (let band = 0; band < bands; band += 1) {
+			let value = 0;
+			if (freqData && !silent && usable > 0) {
+				const startBin = Math.max(1, Math.floor(Math.pow(band / bands, 1.65) * usable));
+				const endBin = Math.max(startBin + 1, Math.min(freqData.length, Math.floor(Math.pow((band + 1) / bands, 1.65) * usable) + 1));
+				let max = 0;
+				let sum = 0;
+				let count = 0;
+				for (let bin = startBin; bin < endBin; bin += 1) {
+					const sample = freqData[bin];
+					if (sample > max) max = sample;
+					sum += sample;
+					count += 1;
+				}
+				value = count ? (max * 0.55 + (sum / count) * 0.45) / 255 : 0;
+				if (value > level) level = value;
+			}
+			const alpha = 0.05 + Math.min(1, value * 2.4) * 0.92;
+			ctx.fillStyle = 'rgba(' + accent[0] + ',' + accent[1] + ',' + accent[2] + ',' + alpha.toFixed(3) + ')';
+			const y0 = Math.round((bands - 1 - band) * height / bands);
+			const y1 = Math.round((bands - band) * height / bands);
+			ctx.fillRect(width - 1, y0, 1, Math.max(1, y1 - y0));
+		}
+		node.card.classList.toggle('is-speaking', !silent && level > 0.1);
+	}
+
+	function updateVoiceMeterFrame(now) {
+		const meterTime = typeof now === 'number' ? now : performance.now();
+		if (voice.audioCtx && voice.audioCtx.state === 'suspended' && meterTime - voice.lastResume > 1000) {
+			voice.lastResume = meterTime;
+			resumeVoiceAudioContext();
+		}
+		for (const node of voice.nodes.values()) {
+			if (!node || !node.card || !node.card.isConnected) continue;
+			const isLocal = node.key === 'local';
+			const peer = isLocal ? null : voice.peers.find(item => item && item.connId === node.key);
+			const silent = Boolean((isLocal && voice.muted) || (peer && peer.muted));
+			const entry = voice.analysers.get(node.key);
+			let timeData = null;
+			let freqData = null;
+			if (entry && !silent) {
+				try {
+					entry.analyser.getFloatTimeDomainData(entry.time);
+					timeData = entry.time;
+					if (node.kind === 'spectrogram') {
+						entry.analyser.getByteFrequencyData(entry.freq);
+						freqData = entry.freq;
+					}
+				} catch (_) {}
+			}
+			if (node.kind === 'waveform') updateVoiceWaveform(node, timeData, silent);
+			else updateVoiceSpectrogram(node, freqData, silent, meterTime);
+		}
+	}
+
 	function removeVoicePeer(connId) {
 		const pc = voice.pcs.get(connId);
 		if (pc) {
@@ -4582,6 +4853,7 @@
 			audio.remove();
 			voice.audios.delete(connId);
 		}
+		removeVoiceAnalyser(connId);
 	}
 
 	function resetVoicePeers() {
@@ -4591,7 +4863,16 @@
 	}
 
 	function teardownVoice() {
+		stopVoiceMeter();
 		resetVoicePeers();
+		removeVoiceAnalyser('local');
+		for (const key of [...voice.analysers.keys()]) removeVoiceAnalyser(key);
+		if (voice.audioCtx) {
+			try { voice.audioCtx.close(); } catch (_) {}
+			voice.audioCtx = null;
+		}
+		voice.histories.clear();
+		voice.nodes.clear();
 		if (voice.localStream) {
 			voice.localStream.getTracks().forEach(track => {
 				try {
@@ -4620,6 +4901,7 @@
 		}
 		audio.srcObject = stream;
 		audio.muted = voice.deafened;
+		setupVoiceAnalyser(connId, stream);
 		const playing = audio.play();
 		if (playing && typeof playing.catch === 'function') playing.catch(() => {});
 	}
@@ -4750,6 +5032,8 @@
 		const roomKey = currentRoom.key;
 		voice.joining = true;
 		voice.error = '';
+		ensureVoiceAudioContext();
+		resumeVoiceAudioContext();
 		renderVoiceRoom();
 		try {
 			const stream = await navigator.mediaDevices.getUserMedia({
@@ -4768,6 +5052,7 @@
 			stream.getAudioTracks().forEach(track => {
 				track.enabled = true;
 			});
+			setupVoiceAnalyser('local', stream);
 			if (isOpen()) sendVoice({ type: 'voice_join' });
 			syncVoicePeers();
 			renderVoiceRoom();
@@ -4810,6 +5095,8 @@
 
 	function renderVoiceRoom() {
 		if (!isVoiceRoom()) return;
+		voice.nodes.clear();
+		voice.accentRgb = resolveVoiceAccent();
 		messageList.querySelectorAll('.chat-msg, .chat-dm-home, .chat-voice-panel').forEach(node => node.remove());
 		emptyEl.hidden = true;
 		emptyEl.textContent = '';
@@ -4845,7 +5132,23 @@
 		deafenBtn.type = 'button';
 		deafenBtn.disabled = !voice.joined;
 		deafenBtn.addEventListener('click', toggleVoiceDeafen);
-		controls.append(muteBtn, deafenBtn);
+		const visualWrap = el('label', 'chat-voice-visual');
+		visualWrap.append(el('span', 'chat-voice-visual-label', 'Voice visual'));
+		const visualSelect = el('select', 'chat-voice-visual-select');
+		visualSelect.setAttribute('aria-label', 'Voice visual');
+		for (const [value, label] of [['waveform', 'Waveform'], ['spectrogram', 'Spectrogram']]) {
+			const option = el('option', '', label);
+			option.value = value;
+			visualSelect.append(option);
+		}
+		visualSelect.value = voice.visualStyle;
+		visualSelect.addEventListener('change', () => {
+			voice.visualStyle = visualSelect.value === 'spectrogram' ? 'spectrogram' : 'waveform';
+			saveVoiceVisualStyle();
+			renderVoiceRoom();
+		});
+		visualWrap.append(visualSelect);
+		controls.append(muteBtn, deafenBtn, visualWrap);
 		panel.append(controls);
 		const people = Array.isArray(voice.peers) ? voice.peers : [];
 		const peopleWrap = el('div', 'chat-voice-people');
@@ -4871,8 +5174,12 @@
 					nameRow.append(badge);
 				}
 				meta.append(nameRow);
+				const activityKey = isSelf ? 'local' : (peer && typeof peer.connId === 'string' ? peer.connId : '');
+				const activity = buildVoiceActivity(card, activityKey);
+				meta.append(activity.root);
 				meta.append(el('span', 'chat-voice-person-state', peer && peer.muted ? 'Muted' : 'Connected'));
 				card.append(meta);
+				if (activityKey) voice.nodes.set(activityKey, activity.node);
 				grid.append(card);
 			}
 			peopleWrap.append(grid);
@@ -4880,6 +5187,7 @@
 		panel.append(peopleWrap);
 		panel.append(el('p', 'chat-voice-hint', 'Voice uses your microphone. Everyone in this voice channel can hear you.'));
 		messageList.append(panel);
+		ensureVoiceMeter();
 	}
 
 	function scheduleReconnect(run) {

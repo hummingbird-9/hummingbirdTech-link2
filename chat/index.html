@@ -2728,7 +2728,7 @@
 		.chat-voice-people { display:flex; flex-direction:column; gap:8px; }
 		.chat-voice-people-title { margin:0; color:var(--page-muted); font-size:.7rem; font-weight:750; letter-spacing:.06em; text-transform:uppercase; }
 		.chat-voice-empty { margin:0; color:var(--page-muted); font-size:.8rem; line-height:1.45; }
-		.chat-voice-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:8px; }
+		.chat-voice-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(170px, 1fr)); gap:8px; }
 		.chat-voice-person {
 			display:flex;
 			align-items:center;
@@ -2740,10 +2740,59 @@
 			background:color-mix(in srgb, var(--page-text) 5%, transparent);
 		}
 		.chat-voice-person.is-muted { opacity:.72; }
-		.chat-voice-person-meta { display:flex; flex-direction:column; gap:3px; min-width:0; }
+		.chat-voice-person-meta { display:flex; flex:1 1 auto; flex-direction:column; gap:3px; min-width:0; }
 		.chat-voice-person-name { display:flex; align-items:center; flex-wrap:wrap; gap:4px; min-width:0; }
 		.chat-voice-person-label { min-width:0; overflow:hidden; font-size:.8rem; font-weight:650; text-overflow:ellipsis; white-space:nowrap; }
 		.chat-voice-person-state { color:var(--page-muted); font-size:.7rem; line-height:1.3; }
+		.chat-voice-activity { display:flex; align-items:center; width:100%; min-width:0; margin:1px 0; }
+		.chat-voice-waveform { display:flex; align-items:center; gap:2px; width:100%; max-width:108px; height:22px; }
+		.chat-voice-wave-bar {
+			display:block;
+			flex:1 1 0;
+			min-width:2px;
+			height:20px;
+			border-radius:999px;
+			background:var(--page-muted);
+			opacity:.55;
+			transform:scaleY(.12);
+			transform-origin:center;
+			transition:background-color .12s ease, opacity .12s ease;
+			will-change:transform;
+		}
+		.chat-voice-spectrogram {
+			display:block;
+			width:100%;
+			max-width:140px;
+			height:28px;
+			border:1px solid color-mix(in srgb, var(--accent) 32%, var(--panel-border));
+			border-radius:3px;
+			background:rgba(5, 14, 11, .66);
+			box-shadow:inset 0 0 0 1px rgba(0, 0, 0, .22);
+		}
+		.chat-voice-person.is-speaking {
+			border-color:color-mix(in srgb, var(--accent) 55%, var(--panel-border));
+			background:color-mix(in srgb, var(--accent) 7%, transparent);
+		}
+		.chat-voice-person.is-speaking .chat-avatar { box-shadow:0 0 0 2px var(--accent); }
+		.chat-voice-person.is-speaking .chat-voice-wave-bar { background:var(--accent); opacity:1; }
+		.chat-voice-person.is-muted .chat-voice-wave-bar { opacity:.35; }
+		.chat-voice-visual { display:inline-flex; align-items:center; gap:6px; min-height:36px; color:var(--page-muted); font-size:.72rem; font-weight:600; line-height:1.2; }
+		.chat-voice-visual-label { white-space:nowrap; }
+		html body.chat-page #chatRoomView .chat-voice-visual-select {
+			width:auto;
+			min-height:36px;
+			margin:0;
+			padding:7px 8px;
+			border:1px solid var(--panel-border);
+			border-radius:5px;
+			background:color-mix(in srgb, var(--page-text) 6%, transparent);
+			color:var(--page-text);
+			font:inherit;
+			font-size:.76rem;
+			font-weight:650;
+			line-height:1.2;
+			cursor:pointer;
+		}
 		.chat-voice-hint { margin:0; color:var(--page-muted); font-size:.72rem; line-height:1.45; }
 	</style>
 	<link rel="stylesheet" href="navigation.css?v=20261229-blendy-tabs-v1">
@@ -2881,6 +2930,6 @@
 	</div>
 	<script src="global-utils.js?v=20261230-chat-settings-v1"></script>
 	<script src="chat/emojis.js?v=20261230-local-svg-v1"></script>
-	<script src="chat/chat.js?v=20261230-klipy-gif-v16"></script>
+	<script src="chat/chat.js?v=20261230-voice-activity-v2"></script>
 </body>
 </html>
