@@ -2,7 +2,7 @@ const PUBLIC_HOST = "proxy-games.humming6ird-9.workers.dev";
 const PUBLIC_ORIGIN = "https://" + PUBLIC_HOST;
 const ALLOWED_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
 const HOP_BY_HOP = ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"];
-const FRAME_ANCESTORS = "'self' https://ghp.hummingbird.rf.gd https://hummingbird-9.github.io https://humming.bob.is-great.net https://ghp.humming.html-5.me https://main.humming.html-5.me https://ghp.humming.nichesite.org https://ghp.humming.gt.tc https://ghp.humming.page.gd";
+const FRAME_ANCESTORS = "*";
 
 const KRILLION = {
   key: "krillion",

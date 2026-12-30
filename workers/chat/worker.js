@@ -53,17 +53,6 @@ const ROLES = ["moderator", "owner"];
 const GUEST_ACCOUNT_NAME_MESSAGE = "That name belongs to an account. Log in with it or pick another name.";
 const GUEST_DUPLICATE_MESSAGE = "Someone in chat is already using that name. Pick another name.";
 const GUEST_SIGNUP_MESSAGE = "Someone in chat is using that name right now. Pick another username.";
-const DEFAULT_ORIGINS = [
-	"https://ghp.hummingbird.rf.gd",
-	"https://hummingbird-9.github.io",
-	"https://humming.bob.is-great.net",
-	"https://ghp.humming.html-5.me",
-	"https://main.humming.html-5.me",
-	"https://ghp.humming.nichesite.org",
-	"https://ghp.humming.gt.tc",
-	"https://ghp.humming.page.gd"
-];
-
 const BLOCKED_WORDS = Array.isArray(bannedWords.words) ? bannedWords.words : [];
 
 const LEET = {
@@ -103,27 +92,12 @@ function containsBlocked(value) {
 	return BLOCKED_PATTERN.test(text);
 }
 
-function allowedOrigins(env) {
-	const raw = typeof env.ALLOWED_ORIGINS === "string" && env.ALLOWED_ORIGINS.trim()
-		? env.ALLOWED_ORIGINS.split(",")
-		: DEFAULT_ORIGINS;
-	return raw.map(value => {
-		try {
-			return new URL(value.trim()).origin;
-		} catch (_) {
-			return "";
-		}
-	}).filter(Boolean);
-}
-
-function originAllowed(origin, env) {
+function originAllowed(origin) {
 	if (!origin) return false;
 	try {
 		const url = new URL(origin);
-		if (url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1")) {
-			return true;
-		}
-		return allowedOrigins(env).includes(url.origin);
+		if (url.protocol === "https:") return true;
+		return url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1");
 	} catch (_) {
 		return false;
 	}
@@ -2078,7 +2052,7 @@ export class ChatData {
 
 async function handleApi(request, env, url) {
 	const origin = request.headers.get("Origin") || "";
-	if (origin && !originAllowed(origin, env)) {
+	if (origin && !originAllowed(origin)) {
 		return jsonResponse({ error: "Origin not allowed." }, 403);
 	}
 	const cors = origin ? {
@@ -2132,7 +2106,7 @@ async function handleSocket(request, env, url) {
 	if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
 		return new Response("Expected a WebSocket upgrade.", { status: 426 });
 	}
-	if (!originAllowed(request.headers.get("Origin") || "", env)) {
+	if (!originAllowed(request.headers.get("Origin") || "")) {
 		return new Response("Origin not allowed.", { status: 403 });
 	}
 	const ip = request.headers.get("CF-Connecting-IP") || "unknown";

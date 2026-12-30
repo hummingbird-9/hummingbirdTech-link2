@@ -1,10 +1,7 @@
 (() => {
-	const PROD_HOSTS = ['ghp.hummingbird.rf.gd', 'hummingbird-9.github.io', 'humming.bob.is-great.net', 'ghp.humming.html-5.me', 'main.humming.html-5.me', 'ghp.humming.nichesite.org', 'ghp.humming.gt.tc', 'ghp.humming.page.gd'];
 	const CHAT_ORIGIN = /^(localhost|127\.0\.0\.1)$/.test(location.hostname)
 		? 'http://localhost:8787'
-		: PROD_HOSTS.includes(location.hostname)
-			? 'https://chat.humming6ird-9.workers.dev'
-			: location.origin;
+		: 'https://chat.humming6ird-9.workers.dev';
 	const API_ORIGIN = CHAT_ORIGIN;
 	const SOCKET_ORIGIN = CHAT_ORIGIN.replace(/^http/, 'ws');
 	const TOKEN_KEY = 'humming-chat-token';

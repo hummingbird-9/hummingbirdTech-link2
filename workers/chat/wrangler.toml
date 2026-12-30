@@ -18,6 +18,3 @@ new_sqlite_classes = ["ChatRoom"]
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["ChatData"]
-
-[vars]
-ALLOWED_ORIGINS = "https://ghp.hummingbird.rf.gd,https://hummingbird-9.github.io,https://humming.bob.is-great.net,https://ghp.humming.html-5.me,https://main.humming.html-5.me,https://ghp.humming.nichesite.org,https://ghp.humming.gt.tc,https://ghp.humming.page.gd"
