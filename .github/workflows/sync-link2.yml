@@ -1,0 +1,72 @@
+name: Sync from hummingbird-9.github.io
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/sync-link2.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-link2
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check source commit
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source_sha=$(git ls-remote https://github.com/hummingbird-9/hummingbird-9.github.io.git refs/heads/main | cut -f1)
+          last_message=$(curl -fsSL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/hummingbird-9/hummingbirdTech-link2/commits/main" \
+            | jq -r '.commit.message')
+          echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
+          if printf '%s\n' "$last_message" | grep -Fq "source: $source_sha"; then
+            echo "sync=false" >> "$GITHUB_OUTPUT"
+            echo "Already synced $source_sha"
+          else
+            echo "sync=true" >> "$GITHUB_OUTPUT"
+            echo "Need to sync $source_sha"
+          fi
+
+      - name: Checkout alt repo
+        if: steps.check.outputs.sync == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Sync files from main repo
+        if: steps.check.outputs.sync == 'true'
+        env:
+          SOURCE_SHA: ${{ steps.check.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add source https://github.com/hummingbird-9/hummingbird-9.github.io.git
+          git fetch --depth=1 source main
+          mkdir -p ../source-site
+          git archive FETCH_HEAD | tar -x -C ../source-site
+          find . -mindepth 1 -maxdepth 1 ! -name '.git' ! -name 'CNAME' ! -name '.github' -exec rm -rf {} +
+          cp -a ../source-site/. .
+          test -f CNAME
+          test -f .github/workflows/sync-link2.yml
+          git add -A
+          if git diff --cached --quiet; then
+            git commit --allow-empty -m "sync from hummingbird-9.github.io (source: $SOURCE_SHA)"
+          else
+            git commit -m "sync from hummingbird-9.github.io (source: $SOURCE_SHA)"
+          fi
+          git push origin main
