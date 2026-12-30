@@ -1,8 +1,9 @@
 name: Sync from hummingbird-9.github.io
 
 on:
-  schedule:
-    - cron: '*/5 * * * *'
+  repository_dispatch:
+    types:
+      - upstream-push
   workflow_dispatch:
   push:
     paths:
