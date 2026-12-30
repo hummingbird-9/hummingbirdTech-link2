@@ -272,7 +272,6 @@
 		.chat-sidebar.is-logged-in #chatDmSection { order:1; }
 		.chat-sidebar.is-logged-in #chatPublicSection { order:2; }
 		.chat-sidebar.is-logged-in #chatInviteSection { order:3; }
-		.chat-sidebar.is-logged-in .chat-refresh-btn { order:4; margin-top:12px; }
 		.chat-composer-area[hidden],
 		.chat-status[hidden],
 		.chat-section[hidden],
@@ -495,8 +494,7 @@
 		}
 		.chat-mini-btn,
 		.chat-add-btn,
-		.chat-small-btn,
-		.chat-refresh-btn {
+		.chat-small-btn {
 			padding:6px 10px;
 			border-radius:5px;
 			font-size:.76rem;
@@ -507,11 +505,6 @@
 		.chat-add-btn {
 			padding:4px 8px;
 			font-size:.7rem;
-		}
-		.chat-refresh-btn {
-			margin-top:auto;
-			width:100%;
-			text-align:center;
 		}
 		.chat-section {
 			display:flex;
@@ -2854,7 +2847,6 @@
 						</div>
 						<div class="chat-list" id="chatInviteList"></div>
 					</div>
-					<button class="chat-refresh-btn" id="chatRefreshBtn" type="button" hidden>Refresh lists</button>
 				</div>
 			</aside>
 			<section class="chat-main">
@@ -2930,6 +2922,6 @@
 	</div>
 	<script src="global-utils.js?v=20261230-chat-settings-v1"></script>
 	<script src="chat/emojis.js?v=20261230-local-svg-v1"></script>
-	<script src="chat/chat.js?v=20261230-voice-activity-v2"></script>
+	<script src="chat/chat.js?v=20261230-live-lists-v1"></script>
 </body>
 </html>

@@ -413,7 +413,6 @@
 	const serverList = document.getElementById('chatServerList');
 	const inviteSection = document.getElementById('chatInviteSection');
 	const inviteList = document.getElementById('chatInviteList');
-	const refreshBtn = document.getElementById('chatRefreshBtn');
 	const newDmBtn = document.getElementById('chatNewDmBtn');
 	const newServerBtn = document.getElementById('chatNewServerBtn');
 	const roomView = document.getElementById('chatRoomView');
@@ -452,7 +451,7 @@
 
 	if (!shell || !sidebar || !accountEl || !authEl || !publicLink || !dmHomeBtn || !dmHomeDivider || !publicSection || !publicChannelsEl || !channelSectionTitle || !publicAddBtn ||
 		!guestHint || !dmSection || !dmList || !dmSearchWrap || !dmSearchInput || !serverSection || !serverList || !inviteSection || !inviteList ||
-		!refreshBtn || !newDmBtn || !newServerBtn || !roomView || !titleEl || !subtitleEl || !inviteBtn ||
+		!newDmBtn || !newServerBtn || !roomView || !titleEl || !subtitleEl || !inviteBtn ||
 		!channelSettingsBtn || !serverSettingsBtn || !panelView || !panelTitle || !panelSubtitle || !panelBody ||
 		!panelBack || !messageList || !emptyEl || !form || !messageInput || !sendBtn || !emojiBtn || !gifBtn || !attachBtn || !attachInput || !attachPreview ||
 		!replyBanner || !replyName || !replyText || !replyCancel || !composerLock || !statusEl || !noteEl ||
@@ -476,6 +475,11 @@
 	let socket = null;
 	let retryTimer = 0;
 	let retryCount = 0;
+	let listsSocket = null;
+	let listsRetry = 0;
+	let listsRetryTimer = 0;
+	let listsHeartbeat = 0;
+	let listsRefreshTimer = 0;
 	let loaded = false;
 	let messages = [];
 	let authMode = '';
@@ -2710,7 +2714,6 @@
 		dmSection.hidden = !loggedIn || !dmMode || panelOpen;
 		serverSection.hidden = false;
 		newServerBtn.hidden = !loggedIn;
-		refreshBtn.hidden = !loggedIn;
 		if (!loggedIn) {
 			dmFilter = '';
 			dmSearchInput.value = '';
@@ -2836,6 +2839,74 @@
 			if (currentRoom.kind === 'public') currentRoom = makePublicRoom(currentRoom.channelId);
 			renderSidebar();
 		} catch (_) {}
+	}
+
+	function scheduleListsRefresh() {
+		if (listsRefreshTimer) return;
+		listsRefreshTimer = window.setTimeout(() => {
+			listsRefreshTimer = 0;
+			if (me) refreshState({ silent: true });
+			else refreshPublicChannels();
+		}, 100);
+	}
+
+	function scheduleListsReconnect() {
+		clearTimeout(listsRetryTimer);
+		const wait = Math.min(30000, 1000 * 2 ** Math.min(listsRetry, 5));
+		listsRetry += 1;
+		listsRetryTimer = window.setTimeout(() => {
+			listsRetryTimer = 0;
+			if (!document.hidden) openListsSocket();
+		}, wait);
+	}
+
+	function openListsSocket() {
+		if (listsSocket && (listsSocket.readyState === WebSocket.OPEN || listsSocket.readyState === WebSocket.CONNECTING)) return;
+		clearTimeout(listsRetryTimer);
+		listsRetryTimer = 0;
+		let ws;
+		try {
+			ws = new WebSocket(SOCKET_ORIGIN + '/ws-lists');
+		} catch (_) {
+			scheduleListsReconnect();
+			return;
+		}
+		listsSocket = ws;
+		ws.addEventListener('open', () => {
+			if (listsSocket !== ws) return;
+			const reconnected = listsRetry > 0;
+			listsRetry = 0;
+			clearInterval(listsHeartbeat);
+			listsHeartbeat = window.setInterval(() => {
+				if (listsSocket !== ws || ws.readyState !== WebSocket.OPEN) return;
+				try {
+					ws.send('ping');
+				} catch (_) {}
+			}, 25000);
+			if (reconnected) scheduleListsRefresh();
+		});
+		ws.addEventListener('message', event => {
+			if (listsSocket !== ws) return;
+			let data;
+			try {
+				data = JSON.parse(event.data);
+			} catch (_) {
+				return;
+			}
+			if (data && data.type === 'lists_changed') scheduleListsRefresh();
+		});
+		ws.addEventListener('close', () => {
+			if (listsSocket !== ws) return;
+			listsSocket = null;
+			clearInterval(listsHeartbeat);
+			listsHeartbeat = 0;
+			scheduleListsReconnect();
+		});
+		ws.addEventListener('error', () => {
+			try {
+				ws.close();
+			} catch (_) {}
+		});
 	}
 
 	async function logout() {
@@ -5587,7 +5658,6 @@
 		}
 	}, true);
 	panelBack.addEventListener('click', closePanel);
-	refreshBtn.addEventListener('click', () => refreshState());
 	modalClose.addEventListener('click', closeModal);
 	modal.addEventListener('click', event => {
 		if (event.target === modal) closeModal();
@@ -5622,22 +5692,23 @@
 		renderSidebar();
 		updateSendState();
 		switchRoom(publicHomeRoom());
-		window.setInterval(() => {
-			if (document.hidden) return;
-			if (me) refreshState({ silent: true });
-			refreshPublicChannels();
-		}, 15000);
+		openListsSocket();
 		window.addEventListener('focus', () => {
+			openListsSocket();
 			refreshExplicitPreference();
 			if (me) refreshState({ silent: true });
 			refreshPublicChannels();
 		});
-		window.addEventListener('pageshow', refreshExplicitPreference);
+		window.addEventListener('pageshow', () => {
+			refreshExplicitPreference();
+			openListsSocket();
+		});
 		window.addEventListener('storage', event => {
 			if (event.key === SETTINGS_KEY || event.key === null) refreshExplicitPreference();
 		});
 		document.addEventListener('visibilitychange', () => {
 			if (document.hidden) return;
+			openListsSocket();
 			refreshExplicitPreference();
 			if (me) refreshState({ silent: true });
 			refreshPublicChannels();

@@ -1118,11 +1118,51 @@ export class ChatData {
 	}
 
 	async fetch(request) {
+		const url = new URL(request.url);
+		if (url.pathname === "/lists-ws") return this.openListsSocket(request);
 		try {
 			return await this.route(request);
 		} catch (_) {
 			return errorResponse(500, "Something went wrong. Try again.");
 		}
+	}
+
+	openListsSocket(request) {
+		if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+			return new Response("Expected a WebSocket upgrade.", { status: 426 });
+		}
+		const [client, server] = Object.values(new WebSocketPair());
+		this.ctx.acceptWebSocket(server);
+		server.send(JSON.stringify({ type: "lists_ready" }));
+		return new Response(null, { status: 101, webSocket: client });
+	}
+
+	broadcastListsChanged() {
+		const raw = JSON.stringify({ type: "lists_changed" });
+		for (const client of this.ctx.getWebSockets()) {
+			try {
+				client.send(raw);
+			} catch (_) {}
+		}
+	}
+
+	async webSocketMessage(ws, raw) {
+		if (raw !== "ping") return;
+		try {
+			ws.send("pong");
+		} catch (_) {}
+	}
+
+	async webSocketClose(ws) {
+		try {
+			ws.close(1000, "Connection closed.");
+		} catch (_) {}
+	}
+
+	async webSocketError(ws) {
+		try {
+			ws.close(1011, "WebSocket error.");
+		} catch (_) {}
 	}
 
 	async auth(request) {
@@ -1605,6 +1645,7 @@ export class ChatData {
 			const channel = { id: crypto.randomUUID(), name, topic, restricted: false, type: settings.type, postMode: settings.postMode, media: settings.media };
 			channels.push(channel);
 			await storage.put(PUBLIC_CHANNELS_KEY, channels);
+			this.broadcastListsChanged();
 			return jsonResponse({ ok: true, channel, channels }, 201);
 		}
 
@@ -1632,6 +1673,7 @@ export class ChatData {
 			channel.postMode = channel.type === "voice" ? "all" : channel.restricted ? "mods" : settings.postMode;
 			channel.media = channel.type === "voice" ? false : settings.media;
 			await storage.put(PUBLIC_CHANNELS_KEY, channels);
+			this.broadcastListsChanged();
 			return jsonResponse({ ok: true, channel, channels });
 		}
 
@@ -1649,6 +1691,7 @@ export class ChatData {
 			if (channels.length <= 1) return errorResponse(400, "Keep at least one public channel.");
 			channels.splice(index, 1);
 			await storage.put(PUBLIC_CHANNELS_KEY, channels);
+			this.broadcastListsChanged();
 			return jsonResponse({ ok: true, id, channels });
 		}
 
@@ -1673,6 +1716,7 @@ export class ChatData {
 			channels.push(channel);
 			server.channels = channels;
 			await storage.put(`server:${server.id}`, server);
+			this.broadcastListsChanged();
 			return jsonResponse({ ok: true, channel, server: await this.serverView(server) }, 201);
 		}
 
@@ -1698,6 +1742,7 @@ export class ChatData {
 			channel.media = settings.media;
 			server.channels = channels;
 			await storage.put(`server:${server.id}`, server);
+			this.broadcastListsChanged();
 			return jsonResponse({ ok: true, channel, server: await this.serverView(server) });
 		}
 
@@ -1714,6 +1759,7 @@ export class ChatData {
 			channels.splice(index, 1);
 			server.channels = channels;
 			await storage.put(`server:${server.id}`, server);
+			this.broadcastListsChanged();
 			return jsonResponse({ ok: true, id, server: await this.serverView(server) });
 		}
 
@@ -1721,6 +1767,7 @@ export class ChatData {
 			const image = typeof body.image === "string" ? body.image : "";
 			if (!image) {
 				await storage.delete("avatar:" + user.id);
+				this.broadcastListsChanged();
 				return jsonResponse({ ok: true, avatar: "" });
 			}
 			if (image.length > MAX_AVATAR_DATA) {
@@ -1730,6 +1777,7 @@ export class ChatData {
 			if (!match) return errorResponse(400, "Use a PNG, JPG, or WebP image.");
 			const record = { type: "image/" + match[1], data: match[2], v: Date.now() };
 			await storage.put("avatar:" + user.id, record);
+			this.broadcastListsChanged();
 			return jsonResponse({ ok: true, avatar: avatarUrl(user.id, record) });
 		}
 
@@ -1742,6 +1790,7 @@ export class ChatData {
 			}
 			const profile = { color, font, status };
 			await storage.put("profile:" + user.id, profile);
+			this.broadcastListsChanged();
 			return jsonResponse({ ok: true, profile });
 		}
 
@@ -1837,6 +1886,7 @@ export class ChatData {
 				joinedAt: server.createdAt
 			});
 			await storage.put(`userv:${user.id}:${server.id}`, { serverId: server.id });
+			this.broadcastListsChanged();
 			return jsonResponse({ server: await this.serverView(server) }, 201);
 		}
 
@@ -1880,6 +1930,7 @@ export class ChatData {
 			server.tier = tier;
 			server.channels = nextChannels;
 			await storage.put(`server:${server.id}`, server);
+			this.broadcastListsChanged();
 			return jsonResponse({ server: await this.serverView(server) });
 		}
 
@@ -1923,6 +1974,7 @@ export class ChatData {
 			server.tiers = tiers;
 			server.tierAssignments = assignments;
 			await storage.put(`server:${server.id}`, server);
+			this.broadcastListsChanged();
 			return jsonResponse({ ok: true, server: await this.serverView(server) });
 		}
 
@@ -1941,6 +1993,7 @@ export class ChatData {
 			else if (body.moderator !== true && index >= 0) moderators.splice(index, 1);
 			server.moderators = moderators;
 			await storage.put(`server:${server.id}`, server);
+			this.broadcastListsChanged();
 			return jsonResponse({ ok: true, server: await this.serverView(server) });
 		}
 
@@ -1952,11 +2005,13 @@ export class ChatData {
 			const image = typeof body.image === "string" ? body.image : "";
 			if (!image) {
 				await storage.delete("servericon:" + serverId);
+				this.broadcastListsChanged();
 				return jsonResponse({ ok: true, icon: "" });
 			}
 			const parsed = parseImageData(image, MAX_SERVER_ICON_DATA);
 			if (parsed.error) return errorResponse(400, parsed.error);
 			await storage.put("servericon:" + serverId, parsed.record);
+			this.broadcastListsChanged();
 			return jsonResponse({ ok: true, icon: serverIconUrl(serverId, parsed.record) });
 		}
 
@@ -1984,6 +2039,7 @@ export class ChatData {
 				invitedBy: user.username,
 				createdAt: Date.now()
 			});
+			this.broadcastListsChanged();
 			return jsonResponse({ ok: true, message: `Invite sent to ${target.username}.` });
 		}
 
@@ -1994,11 +2050,13 @@ export class ChatData {
 			if (!invite) return errorResponse(404, "That invite is no longer available.");
 			if (path === "/invites/decline") {
 				await storage.delete(inviteKey);
+				this.broadcastListsChanged();
 				return jsonResponse({ ok: true });
 			}
 			const server = await storage.get(`server:${serverId}`);
 			if (!server) {
 				await storage.delete(inviteKey);
+				this.broadcastListsChanged();
 				return errorResponse(404, "That server no longer exists.");
 			}
 			if (!(await this.isMember(user.id, serverId))) {
@@ -2011,6 +2069,7 @@ export class ChatData {
 				await storage.put(`userv:${user.id}:${serverId}`, { serverId });
 			}
 			await storage.delete(inviteKey);
+			this.broadcastListsChanged();
 			return jsonResponse({ ok: true, server: { id: server.id, name: server.name } });
 		}
 
@@ -2034,6 +2093,7 @@ export class ChatData {
 				partnerId: user.id,
 				username: user.username
 			});
+			this.broadcastListsChanged();
 			return jsonResponse({
 				ok: true,
 				room: dmRoom(user.id, target.id),
@@ -2046,6 +2106,7 @@ export class ChatData {
 			if (!partnerId) return errorResponse(400, "Pick a DM to remove.");
 			if (partnerId === user.id) return errorResponse(400, "You cannot remove yourself.");
 			await storage.delete(`userdm:${user.id}:${partnerId}`);
+			this.broadcastListsChanged();
 			return jsonResponse({ ok: true, partnerId });
 		}
 
@@ -2250,6 +2311,17 @@ async function handleSocket(request, env, url) {
 	return stub.fetch(new Request(forward.toString(), request));
 }
 
+async function handleListsSocket(request, env) {
+	if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+		return new Response("Expected a WebSocket upgrade.", { status: 426 });
+	}
+	if (!originAllowed(request.headers.get("Origin") || "")) {
+		return new Response("Origin not allowed.", { status: 403 });
+	}
+	const stub = env.CHAT_DATA.get(env.CHAT_DATA.idFromName(DATA_NAME));
+	return stub.fetch(new Request("https://chat-data/lists-ws", request));
+}
+
 export default {
 	async fetch(request, env) {
 		const url = new URL(request.url);
@@ -2261,6 +2333,9 @@ export default {
 		}
 		if (url.pathname === "/ws") {
 			return handleSocket(request, env, url);
+		}
+		if (url.pathname === "/ws-lists") {
+			return handleListsSocket(request, env);
 		}
 		if (url.pathname === "/") {
 			return jsonResponse({ ok: true, worker: "chat", websocket: "/ws", api: "/api/" });
