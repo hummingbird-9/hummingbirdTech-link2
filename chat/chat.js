@@ -1532,7 +1532,7 @@
 				if (!config) config = await loadGifConfig();
 				if (disposed || seq !== requestSeq) return;
 				if (!config.enabled) {
-					setStatus('GIF search is not set up yet.');
+					setStatus('hurry up and add the api key to cloudflare');
 					return;
 				}
 				const result = await fetchKlipyPage(config, query, page, abort ? abort.signal : undefined);
