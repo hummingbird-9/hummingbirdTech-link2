@@ -11,15 +11,10 @@ const MAX_PAYLOAD = 20000;
 const MAX_AVATAR_DATA = 120000;
 const MAX_SERVER_ICON_DATA = 120000;
 const MAX_SERVER_TIERS = 12;
+const MAX_SERVER_CHANNELS = 60;
 const TIER_PERMISSIONS = Object.freeze(["moderate", "channels", "settings"]);
 const PUBLIC_VOICE_SEEDED_KEY = "public:voice-seeded";
-const SERVER_TIERS = Object.freeze([
-	{ id: 0, label: "Starter", maxChannels: 12, mediaBytes: 1 * 1024 * 1024 },
-	{ id: 1, label: "Bronze", maxChannels: 20, mediaBytes: 2 * 1024 * 1024 },
-	{ id: 2, label: "Silver", maxChannels: 36, mediaBytes: 4 * 1024 * 1024 },
-	{ id: 3, label: "Gold", maxChannels: 60, mediaBytes: 8 * 1024 * 1024 }
-]);
-const MAX_UPLOAD_BYTES = SERVER_TIERS[SERVER_TIERS.length - 1].mediaBytes;
+const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
 const DEFAULT_MEDIA_BYTES = 2 * 1024 * 1024;
 const UPLOAD_CHUNK_CHARS = 100000;
 const MAX_UPLOAD_CHUNKS = Math.ceil((MAX_UPLOAD_BYTES * 4 / 3 + 4) / UPLOAD_CHUNK_CHARS);
@@ -399,16 +394,6 @@ function normalizePostMode(value, fallback = "all") {
 
 function normalizeChannelType(value) {
 	return value === "voice" ? "voice" : "text";
-}
-
-function normalizeTier(value) {
-	const id = Number(value);
-	return SERVER_TIERS.some(tier => tier.id === id) ? id : 0;
-}
-
-function tierInfo(value) {
-	const id = normalizeTier(value);
-	return SERVER_TIERS.find(tier => tier.id === id) || SERVER_TIERS[0];
 }
 
 function formatMb(bytes) {
@@ -1223,7 +1208,6 @@ export class ChatData {
 			color: server.color || "",
 			welcome: server.welcome || "",
 			channels: serverChannels(server),
-			tier: normalizeTier(server.tier),
 			icon: serverIconUrl(server.id, icon),
 			moderators,
 			tiers,
@@ -1312,7 +1296,6 @@ export class ChatData {
 			media: true,
 			channelName: "",
 			uploadBytes: DEFAULT_MEDIA_BYTES,
-			tier: 0,
 			postError: "",
 			mediaError: ""
 		};
@@ -1367,8 +1350,7 @@ export class ChatData {
 				result.channelName = channel.name;
 				result.postError = `#${channel.name} is a voice channel.`;
 				result.mediaError = `#${channel.name} is a voice channel.`;
-				result.tier = normalizeTier(server.tier);
-				result.uploadBytes = tierInfo(server.tier).mediaBytes;
+				result.uploadBytes = MAX_UPLOAD_BYTES;
 				return result;
 			}
 			const postMode = normalizePostMode(channel.postMode, "all");
@@ -1379,8 +1361,7 @@ export class ChatData {
 			result.channelName = channel.name;
 			result.canPost = canPost;
 			result.canMedia = result.media;
-			result.tier = normalizeTier(server.tier);
-			result.uploadBytes = tierInfo(server.tier).mediaBytes;
+			result.uploadBytes = MAX_UPLOAD_BYTES;
 			if (!canPost) {
 				result.postError = postMode === "none" ? `#${channel.name} is read-only.` : `Only moderators can post in #${channel.name}.`;
 			}
@@ -1704,9 +1685,8 @@ export class ChatData {
 			if (problem) return errorResponse(400, problem);
 			const name = cleanChannelName(body.name);
 			const channels = serverChannels(server);
-			const limit = tierInfo(server.tier).maxChannels;
-			if (channels.length >= limit) {
-				return errorResponse(400, `This server tier allows at most ${limit} channels.`);
+			if (channels.length >= MAX_SERVER_CHANNELS) {
+				return errorResponse(400, `This server allows at most ${MAX_SERVER_CHANNELS} channels.`);
 			}
 			if (channels.some(channel => channel.name.toLowerCase() === name.toLowerCase())) {
 				return errorResponse(409, "A channel with that name already exists.");
@@ -1855,10 +1835,8 @@ export class ChatData {
 				channels.push({ id: crypto.randomUUID(), name: channelName, type: settings.type, postMode: settings.postMode, media: settings.media });
 			}
 			if (!channels.length) channels.push({ id: crypto.randomUUID(), name: "general", type: "text", postMode: "all", media: true });
-			const tier = normalizeTier(body.tier);
-			const limit = tierInfo(tier).maxChannels;
-			if (channels.length > limit) {
-				return errorResponse(400, `Use at most ${limit} channels.`);
+			if (channels.length > MAX_SERVER_CHANNELS) {
+				return errorResponse(400, `Use at most ${MAX_SERVER_CHANNELS} channels.`);
 			}
 			let iconRecord = null;
 			if (typeof body.image === "string" && body.image) {
@@ -1873,7 +1851,6 @@ export class ChatData {
 				description,
 				color,
 				welcome,
-				tier,
 				channels,
 				createdAt: Date.now()
 			};
@@ -1903,7 +1880,6 @@ export class ChatData {
 			const welcome = cleanServerText(body.welcome, 120);
 			if (welcome && containsBlocked(welcome)) return errorResponse(400, "Keep the welcome message PG-13 and try again.");
 			const color = normalizeColor(body.color);
-			const tier = body.tier === undefined ? normalizeTier(server.tier) : normalizeTier(body.tier);
 			const currentChannels = serverChannels(server);
 			const rawChannels = Array.isArray(body.channels) ? body.channels : currentChannels;
 			const nextChannels = [];
@@ -1921,13 +1897,11 @@ export class ChatData {
 				nextChannels.push({ id: existing ? existing.id : crypto.randomUUID(), name: channelName, type: settings.type, postMode: settings.postMode, media: settings.media });
 			}
 			if (!nextChannels.length) return errorResponse(400, "A server needs at least one channel.");
-			const limit = tierInfo(tier).maxChannels;
-			if (nextChannels.length > limit) return errorResponse(400, `This server tier allows at most ${limit} channels.`);
+			if (nextChannels.length > MAX_SERVER_CHANNELS) return errorResponse(400, `This server allows at most ${MAX_SERVER_CHANNELS} channels.`);
 			server.name = name;
 			server.description = description;
 			server.welcome = welcome;
 			server.color = color;
-			server.tier = tier;
 			server.channels = nextChannels;
 			await storage.put(`server:${server.id}`, server);
 			this.broadcastListsChanged();

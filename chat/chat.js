@@ -23,13 +23,9 @@
 		{ id: 'comic', label: 'Comic' },
 		{ id: 'display', label: 'Display' }
 	];
-	const SERVER_TIERS = Object.freeze([
-		{ id: 0, label: 'Starter', channels: 12, mediaMB: 1 },
-		{ id: 1, label: 'Bronze', channels: 20, mediaMB: 2 },
-		{ id: 2, label: 'Silver', channels: 36, mediaMB: 4 },
-		{ id: 3, label: 'Gold', channels: 60, mediaMB: 8 }
-	]);
+	const SERVER_MEDIA_MB = 8;
 	const DEFAULT_MEDIA_MB = 2;
+	const MAX_SERVER_CHANNELS = 60;
 	const MAX_SERVER_TIERS = 12;
 	const TIER_PERMISSION_OPTIONS = Object.freeze([
 		{ id: 'moderate', label: 'Delete messages and post in moderator-only channels' },
@@ -193,10 +189,6 @@
 		if (Array.isArray(savedRecent)) recentEmojis = savedRecent.filter(item => typeof item === 'string').slice(0, 24);
 	} catch (_) {}
 
-	function tierInfo(value) {
-		const id = Number(value);
-		return SERVER_TIERS.find(tier => tier.id === id) || SERVER_TIERS[0];
-	}
 	function channelPostMode(channel) {
 		return channel && (channel.postMode === 'mods' || channel.postMode === 'none') ? channel.postMode : 'all';
 	}
@@ -852,7 +844,7 @@
 
 	function mediaLimitMb() {
 		const info = currentChannelInfo();
-		if (info.kind === 'server' && info.server) return tierInfo(info.server.tier).mediaMB;
+		if (info.kind === 'server' && info.server) return SERVER_MEDIA_MB;
 		return DEFAULT_MEDIA_MB;
 	}
 
@@ -2153,7 +2145,7 @@
 			const badge = el('span', 'chat-tier-badge', message.tier.name.slice(0, 24));
 			const tierColor = normalizeColor(message.tier.color);
 			if (tierColor) badge.style.setProperty('--tier-color', tierColor);
-			badge.title = 'Server tier';
+			badge.title = 'Tier';
 			meta.append(badge);
 		}
 		const time = el('time', 'chat-msg-time');
@@ -3427,7 +3419,6 @@
 			description: editing ? (server.description || '') : '',
 			welcome: editing ? (server.welcome || '') : '',
 			color: editing ? normalizeColor(server.color) : '',
-			tier: editing ? tierInfo(server.tier).id : 0,
 			tiers: editing ? serverTiers(server).map(tier => ({ id: tier.id, name: tier.name, color: tier.color, permissions: [...tier.permissions] })) : [],
 			assignments: editing ? { ...serverTierAssignments(server) } : {}
 		};
@@ -3538,24 +3529,7 @@
 			colorField.append(el('span', 'chat-panel-hint', 'Used for the server header and active channel.'));
 			details.append(colorField);
 
-			const tierSection = addPanelSection(body, 'Server tier', 'Pick a tier for more channels and bigger image uploads.');
-			const tierSelect = el('select');
-			for (const tier of SERVER_TIERS) {
-				const option = el('option', '', `${tier.label} — ${tier.channels} channels, ${tier.mediaMB} MB images`);
-				option.value = String(tier.id);
-				tierSelect.append(option);
-			}
-			tierSelect.value = String(tierInfo(draft.tier).id);
-			tierSelect.addEventListener('change', () => {
-				draft.tier = tierInfo(Number(tierSelect.value)).id;
-				const limit = tierInfo(draft.tier).channels;
-				error = channels.length > limit ? `This tier allows at most ${limit} channels. Remove ${channels.length - limit} first.` : '';
-				notice = '';
-				refreshPanel();
-			});
-			tierSection.append(panelField('Tier', tierSelect, `Up to ${tierInfo(draft.tier).channels} channels and images up to ${tierInfo(draft.tier).mediaMB} MB per message.`));
-
-			const channelSection = addPanelSection(body, 'Channels', `Create text and voice channels for different topics. This tier allows up to ${tierInfo(draft.tier).channels} channels.`);
+			const channelSection = addPanelSection(body, 'Channels', `Create text and voice channels for different topics. Up to ${MAX_SERVER_CHANNELS} channels per server.`);
 			const channelListEl = el('div', 'chat-channel-edit-list');
 			const paintChannels = () => {
 				channelListEl.replaceChildren();
@@ -3652,9 +3626,8 @@
 					refreshPanel();
 					return;
 				}
-				const tierLimit = tierInfo(draft.tier).channels;
-				if (channels.length >= tierLimit) {
-					error = `This tier allows at most ${tierLimit} channels. Raise the server tier or remove a channel first.`;
+				if (channels.length >= MAX_SERVER_CHANNELS) {
+					error = `This server allows at most ${MAX_SERVER_CHANNELS} channels. Remove a channel first.`;
 					refreshPanel();
 					return;
 				}
@@ -3692,7 +3665,7 @@
 				const canChangeMods = serverIsOwner(liveServer);
 				const storedTiers = serverTiers(liveServer);
 				if (canChangeMods) {
-					const tierSection = addPanelSection(body, 'Member tiers', 'Make tiers for your server. Pick a color and permissions for each tier. Tier badges show next to member names. Only the owner can change tiers.');
+					const tierSection = addPanelSection(body, 'Tiers', 'Make tiers for your server. Each tier shows a colored tag next to member names and can give permissions. Only the owner can change tiers.');
 					const tierList = el('div', 'chat-tier-list');
 					const paintTiers = () => {
 						tierList.replaceChildren();
@@ -3772,7 +3745,7 @@
 					tierSection.append(addTierBtn);
 				}
 				const memberSection = addPanelSection(body, 'Members', canChangeMods
-					? `${members.length} member${members.length === 1 ? '' : 's'}. You can assign tiers and make moderators. Moderators can post in moderator-only channels, delete messages, manage channels, and change server settings.`
+					? `${members.length} member${members.length === 1 ? '' : 's'}. You can assign tiers and make moderators. Each tier can add a colored tag and permissions, like deleting messages, posting in moderator-only channels, managing channels, and changing server settings.`
 					: `${members.length} member${members.length === 1 ? '' : 's'}. Only the server owner can change tiers and moderators.`);
 				const list = el('div', 'chat-member-list');
 				paintMembers = () => {
@@ -3791,7 +3764,7 @@
 							const badge = el('span', 'chat-tier-badge', assignedTier.name.slice(0, 24));
 							const color = normalizeColor(assignedTier.color);
 							if (color) badge.style.setProperty('--tier-color', color);
-							badge.title = 'Server tier';
+							badge.title = 'Tier';
 							info.append(badge);
 						}
 						row.append(info);
@@ -3800,7 +3773,7 @@
 							if (draft.tiers.length) {
 								const tierSelect = el('select', 'chat-member-tier-select');
 								tierSelect.title = 'Member tier';
-								tierSelect.setAttribute('aria-label', 'Tier for ' + member.username);
+								tierSelect.setAttribute('aria-label', 'Member tier for ' + member.username);
 								const none = el('option', '', 'No tier');
 								none.value = '';
 								tierSelect.append(none);
@@ -3904,9 +3877,8 @@
 						media: channelType(channel) === 'voice' ? false : channelMediaOn(channel)
 					});
 				}
-				const finalTierLimit = tierInfo(draft.tier).channels;
-				if (finalChannels.length > finalTierLimit) {
-					error = `This server tier allows at most ${finalTierLimit} channels.`;
+				if (finalChannels.length > MAX_SERVER_CHANNELS) {
+					error = `This server allows at most ${MAX_SERVER_CHANNELS} channels.`;
 					errorEl.textContent = error;
 					errorEl.hidden = false;
 					return;
@@ -3923,7 +3895,6 @@
 								description: draft.description,
 								welcome: draft.welcome,
 								color: draft.color,
-								tier: draft.tier,
 								channels: finalChannels.map(channel => ({ name: channel.name, type: channel.type, postMode: channel.postMode, media: channel.media })),
 								image: iconData || ''
 							}
@@ -3943,7 +3914,6 @@
 							description: draft.description,
 							welcome: draft.welcome,
 							color: draft.color,
-							tier: draft.tier,
 							channels: finalChannels.map(channel => channel.id
 								? { id: channel.id, name: channel.name, type: channel.type, postMode: channel.postMode, media: channel.media }
 								: { name: channel.name, type: channel.type, postMode: channel.postMode, media: channel.media })
@@ -3990,7 +3960,7 @@
 				}
 			});
 		};
-		openPanel(editing ? 'Server settings' : 'Create a server', editing ? 'Change the image, details, plan, colors, channels, and member tiers' : 'Set up your server with an image, details, plan, colors, and channels', render);
+		openPanel(editing ? 'Server settings' : 'Create a server', editing ? 'Change the image, details, colors, channels, and tiers' : 'Set up your server with an image, details, colors, and channels', render);
 	}
 
 	function resultServerFallback(server) {
