@@ -129,6 +129,8 @@
     margin-bottom: -1px;
     background: #fff;
     color: #202124;
+    box-shadow: 0 0 0 1px var(--chrome-outline);
+    clip-path: inset(-2px calc(var(--curve) * -1) 0 calc(var(--curve) * -1));
   }
   .tab-preview {
     position: fixed;
@@ -177,11 +179,11 @@
   }
   .tab.active::before {
     left: calc(var(--curve) * -1);
-    background: radial-gradient(circle at 0 0, transparent var(--curve), #fff calc(var(--curve) + .5px));
+    background: radial-gradient(circle at 0 0, transparent calc(var(--curve) - 1px), var(--chrome-outline) calc(var(--curve) - 1px), var(--chrome-outline) var(--curve), #fff calc(var(--curve) + .5px));
   }
   .tab.active::after {
     right: calc(var(--curve) * -1);
-    background: radial-gradient(circle at var(--curve) 0, transparent var(--curve), #fff calc(var(--curve) + .5px));
+    background: radial-gradient(circle at var(--curve) 0, transparent calc(var(--curve) - 1px), var(--chrome-outline) calc(var(--curve) - 1px), var(--chrome-outline) var(--curve), #fff calc(var(--curve) + .5px));
   }
   .favicon { display: grid; flex: 0 0 18px; place-items: center; width: 18px; height: 18px; margin: 0 10px 0 12px; overflow: hidden; }
   .favicon img { display: block; width: 18px; height: 18px; object-fit: contain; }
@@ -536,8 +538,8 @@
   body[data-color="amber"][data-appearance="dark"] { --strip:#35301d; --tab-hover:#473f29; --chrome-bg:#262215; --panel-bg:#2f2a1b; --field-bg:#393320; --hover-bg:#473f29; --soft-bg:#473d22; --accent-color:#e8c05a; --text:#faf3db; --muted:#d0c39e; --line:#5c5434; }
   body[data-appearance="dark"] .toolbar, body[data-appearance="dark"] .bookmarks-bar, body[data-appearance="dark"] .viewport, body[data-appearance="dark"] .tab.active, body[data-appearance="dark"] .suggestions, body[data-appearance="dark"] .dialog, body[data-appearance="dark"] .tab-preview { background: #202124; color: #e8eaed; }
   body[data-appearance="dark"] .tab { color: #e8eaed; }
-  body[data-appearance="dark"] .tab.active::before { background: radial-gradient(circle at 0 0, transparent var(--curve), #202124 calc(var(--curve) + .5px)); }
-  body[data-appearance="dark"] .tab.active::after { background: radial-gradient(circle at var(--curve) 0, transparent var(--curve), #202124 calc(var(--curve) + .5px)); }
+  body[data-appearance="dark"] .tab.active::before { background: radial-gradient(circle at 0 0, transparent calc(var(--curve) - 1px), var(--chrome-outline) calc(var(--curve) - 1px), var(--chrome-outline) var(--curve), #202124 calc(var(--curve) + .5px)); }
+  body[data-appearance="dark"] .tab.active::after { background: radial-gradient(circle at var(--curve) 0, transparent calc(var(--curve) - 1px), var(--chrome-outline) calc(var(--curve) - 1px), var(--chrome-outline) var(--curve), #202124 calc(var(--curve) + .5px)); }
   body[data-appearance="dark"] .icon-button, body[data-appearance="dark"] .tab-menu, body[data-appearance="dark"] .new-tab, body[data-appearance="dark"] .tab-close, body[data-appearance="dark"] .ntp-header a, body[data-appearance="dark"] .shortcut, body[data-appearance="dark"] .page-preview, body[data-appearance="dark"] .tab-preview-title { color: #e8eaed; }
   body[data-appearance="dark"] .omnibox, body[data-appearance="dark"] .ntp-search-box, body[data-appearance="dark"] .dialog input, body[data-appearance="dark"] .dialog select { background: #35383b; color: #e8eaed; }
   body[data-appearance="dark"] input, body[data-appearance="dark"] .suggestion { color: #e8eaed; }
@@ -586,8 +588,8 @@
   body[data-appearance] .toolbar, body[data-appearance] .bookmarks-bar, body[data-appearance] .viewport, body[data-appearance] .tab.active, body[data-appearance] .suggestions, body[data-appearance] .dialog, body[data-appearance] .tab-preview { background-color: var(--chrome-bg); color: var(--text); }
   body[data-appearance] .tab.active { background: var(--chrome-bg); color: var(--text); }
   body[data-appearance] .tab { color: var(--text); }
-  body[data-appearance] .tab.active::before { background: radial-gradient(circle at 0 0, transparent var(--curve), var(--chrome-bg) calc(var(--curve) + .5px)); }
-  body[data-appearance] .tab.active::after { background: radial-gradient(circle at var(--curve) 0, transparent var(--curve), var(--chrome-bg) calc(var(--curve) + .5px)); }
+  body[data-appearance] .tab.active::before { background: radial-gradient(circle at 0 0, transparent calc(var(--curve) - 1px), var(--chrome-outline) calc(var(--curve) - 1px), var(--chrome-outline) var(--curve), var(--chrome-bg) calc(var(--curve) + .5px)); }
+  body[data-appearance] .tab.active::after { background: radial-gradient(circle at var(--curve) 0, transparent calc(var(--curve) - 1px), var(--chrome-outline) calc(var(--curve) - 1px), var(--chrome-outline) var(--curve), var(--chrome-bg) calc(var(--curve) + .5px)); }
   body[data-appearance] .suggestions, body[data-appearance] .dialog, body[data-appearance] .tab-preview, body[data-appearance] .humming-panel, body[data-appearance] .proxy-drawer, body[data-appearance] .tab-picker, body[data-appearance] .more-menu, body[data-appearance] .ntp-attachment { background: var(--panel-bg); color: var(--text); border-color: var(--line); }
   body[data-appearance] .omnibox, body[data-appearance] .ntp-search-box, body[data-appearance] .dialog input, body[data-appearance] .dialog select, body[data-appearance] .tab-picker-search, body[data-appearance] .proxy-field select, body[data-appearance] .proxy-field input, body[data-appearance] .humming-panel input { background: var(--field-bg); color: var(--text); border-color: var(--line); }
   body[data-appearance] input, body[data-appearance] .suggestion, body[data-appearance] .shortcut, body[data-appearance] .page-preview, body[data-appearance] .icon-button, body[data-appearance] .tab-menu, body[data-appearance] .new-tab, body[data-appearance] .tab-close, body[data-appearance] .ntp-header a, body[data-appearance] .tab-preview-title, body[data-appearance] .theme-option { color: var(--text); }
