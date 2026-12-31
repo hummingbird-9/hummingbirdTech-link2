@@ -651,6 +651,10 @@
     min-height: 0;
     overflow: auto;
   }
+  html.hw-low-power .customize-btn { backdrop-filter:none; -webkit-backdrop-filter:none; background:rgba(19,92,38,.92); box-shadow:none; }
+  html.hw-low-power .tab, html.hw-low-power .tab-preview, html.hw-low-power .tab-preview-frame { transition:none; }
+  html.hw-low-power.proxy-only #hummingProxyApp .loader { backdrop-filter:none !important; -webkit-backdrop-filter:none !important; }
+  html.hw-low-power.proxy-only #hummingProxyApp .loader > .loading-bird { filter:none !important; }
 
 </style>
 </head>
@@ -806,6 +810,8 @@
   </section>
 <script>
 (() => {
+  const lowPowerDevice = (navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 4 || navigator.connection?.saveData === true;
+  if (lowPowerDevice) document.documentElement.classList.add('hw-low-power');
   const tabsContainer = document.getElementById('tabsContainer');
   const tabMenu = document.getElementById('tabMenu');
   const tabPicker = document.getElementById('tabPicker');
@@ -840,7 +846,7 @@
   proxyEngineFrame.className = 'proxy-engine-frame is-idle';
   proxyEngineFrame.title = 'HummingProxy';
   proxyEngineFrame.allow = 'fullscreen; autoplay; clipboard-read; clipboard-write';
-  proxyEngineFrame.src = new URL('./engine/hummingos.html?popup=1&hummingos-host=1&v=hummingweb-20261229-2', location.href).href;
+  proxyEngineFrame.src = new URL('./engine/hummingos.html?popup=1&hummingos-host=1&v=hummingweb-20261231-low-power-v1', location.href).href;
   const localBirdUrl = new URL('./img/loading.png', location.href).href;
   const HUMING_COLORS = {
     slate: {
@@ -1503,6 +1509,7 @@
   }
 
   function mountTabPreviewSnapshot(tab, info = null) {
+    if (document.documentElement.classList.contains('hw-low-power')) return false;
     const host = tabPreview.querySelector('.tab-preview-view');
     if (!host || !tab?.url) return false;
     const snapshot = tabPreviewSnapshot(tab, info || engineTabInfo(tab));
@@ -1587,7 +1594,7 @@
         if (!current) { hideTabPreview(); return; }
         if (tabPreview.dataset.previewUrl !== (current.url || '')) renderTabPreview(current);
         else updateTabPreviewLive(current);
-      }, 600);
+      }, lowPowerDevice ? 1500 : 600);
     }, 90);
   }
 
@@ -3000,6 +3007,7 @@
   });
   document.getElementById('proxyReloadEngine').addEventListener('click', reconnectProxyEngine);
   function updateProxyEngineStatus() {
+    if (document.hidden) return;
     const doc = engineDoc();
     const statusText = doc?.getElementById('status')?.textContent?.trim();
     proxyEngineStatus.textContent = statusText || 'Starting proxy…';
@@ -3016,7 +3024,7 @@
     if (open) {
       syncProxyPanel();
       updateProxyEngineStatus();
-      proxyStatusTimer = setInterval(updateProxyEngineStatus, 700);
+      proxyStatusTimer = setInterval(updateProxyEngineStatus, lowPowerDevice ? 1600 : 700);
     }
   }
   customizeBtn.setAttribute('aria-controls', 'proxyDrawer');

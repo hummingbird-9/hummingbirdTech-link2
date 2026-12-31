@@ -2,6 +2,8 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const appRoot=document.getElementById('hummingProxyApp');
+const hbLowPowerDevice=(navigator.hardwareConcurrency||8)<=4||(navigator.deviceMemory||8)<=4||navigator.connection?.saveData===true;
+if(hbLowPowerDevice&&appRoot)appRoot.classList.add('hb-low-power-ui');
 const directIntegrated=Boolean(appRoot);
 const defaults = {engine:'google',transport:'libcurl',relayMode:'workers',relayFallback:true,adblock:true,tor:false,bookmarksVisible:true,scramjetVersion:'2-stable',autoFallback:true,newTabBackground:'',newTabUseSiteColors:true,newTabStyle:'gradient',newTabPreset:'',newTabColorA:'#26384d',newTabColorB:'#0b121d',newTabAccent:'#8ab4f8',newTabDim:16,tabLayout:'top',pathSearch:false,proxyOnly:false,historyEnabled:false,lightweight:false};
 const read = (key, fallback) => {try {return JSON.parse(localStorage.getItem(key)) ?? fallback;} catch {return fallback;}};

@@ -3,7 +3,10 @@
   window.HBSnowingLakeEffect = function startSnow(canvas) {
     const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return null;
-    let width = 0, height = 0, dpr = 0.72, flakes = [], frameId = 0, previous = 0, stopped = false;
+    const lowPowerDevice = (navigator.hardwareConcurrency || 8) <= 4
+      || (navigator.deviceMemory || 8) <= 4
+      || navigator.connection?.saveData === true;
+    let width = 0, height = 0, dpr = 0.72, flakes = [], frameId = 0, previous = 0, lastDraw = 0, stopped = false;
 
     function makeFlake(randomY) {
       const rx = 0.28 + Math.random() * 0.78;
@@ -28,11 +31,13 @@
       width = Math.max(1, window.innerWidth);
       height = Math.max(1, window.innerHeight);
       // Render below native resolution so the snow has a soft, slightly grainy texture.
-      dpr = Math.min(window.devicePixelRatio || 1, 0.72);
+      dpr = Math.min(window.devicePixelRatio || 1, lowPowerDevice ? 0.6 : 0.72);
       canvas.width = Math.max(1, Math.round(width * dpr));
       canvas.height = Math.max(1, Math.round(height * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const count = Math.min(1400, Math.max(400, Math.round(width * height / 2200)));
+      const count = lowPowerDevice
+        ? Math.min(320, Math.max(90, Math.round(width * height / 6500)))
+        : Math.min(1400, Math.max(400, Math.round(width * height / 2200)));
       flakes = Array.from({ length: count }, () => makeFlake(true));
     }
 
@@ -40,6 +45,10 @@
       if (stopped) return;
       frameId = requestAnimationFrame(draw);
       if (document.hidden) { previous = now; return; }
+      if (lowPowerDevice) {
+        if (now - lastDraw < 32) return;
+        lastDraw = now;
+      }
       const dt = previous ? Math.min(0.05, (now - previous) / 1000) : 1 / 60;
       previous = now;
       ctx.clearRect(0, 0, width, height);
@@ -57,8 +66,10 @@
         ctx.rotate(flake.tilt + Math.sin(flake.phase) * 0.12);
         ctx.beginPath();
         ctx.fillStyle = 'rgba(248,252,255,' + flake.opacity + ')';
-        ctx.shadowColor = 'rgba(225,239,255,.48)';
-        ctx.shadowBlur = flake.softness;
+        if (flake.softness && !lowPowerDevice) {
+          ctx.shadowColor = 'rgba(225,239,255,.48)';
+          ctx.shadowBlur = flake.softness;
+        }
         if (flake.streak) {
           ctx.ellipse(0, 0, flake.rx * 0.62, flake.ry * 2.1, 0, 0, Math.PI * 2);
         } else {
