@@ -681,6 +681,10 @@
 	const modalTitle = document.getElementById('chatModalTitle');
 	const modalText = document.getElementById('chatModalText');
 	const modalBody = document.getElementById('chatModalBody');
+	const notifyPrompt = document.getElementById('chatNotifyPrompt');
+	const notifyPromptClose = document.getElementById('chatNotifyPromptClose');
+	const notifyPromptLater = document.getElementById('chatNotifyPromptLater');
+	const notifyPromptEnable = document.getElementById('chatNotifyPromptEnable');
 
 	if (!shell || !sidebar || !accountEl || !authEl || !publicLink || !dmHomeBtn || !dmHomeDivider || !publicSection || !publicChannelsEl || !channelSectionTitle || !publicAddBtn ||
 		!guestHint || !dmSection || !dmList || !dmSearchWrap || !dmSearchInput || !serverSection || !serverList || !inviteSection || !inviteList ||
@@ -688,7 +692,8 @@
 		!channelSettingsBtn || !serverSettingsBtn || !panelView || !panelTitle || !panelSubtitle || !panelBody ||
 		!panelBack || !messageList || !emptyEl || !form || !messageInput || !sendBtn || !emojiBtn || !gifBtn || !attachBtn || !attachInput || !attachPreview ||
 		!replyBanner || !replyName || !replyText || !replyCancel || !composerLock || !statusEl || !noteEl ||
-		!modal || !modalClose || !modalTitle || !modalText || !modalBody) return;
+		!modal || !modalClose || !modalTitle || !modalText || !modalBody ||
+		!notifyPrompt || !notifyPromptClose || !notifyPromptLater || !notifyPromptEnable) return;
 	const composerArea = form.closest('.chat-composer-area');
 	if (!composerArea) return;
 
@@ -3315,6 +3320,10 @@
 		return section;
 	}
 
+	function hideNotifyPrompt() {
+		notifyPrompt.hidden = true;
+	}
+
 	function maybePromptNotifications() {
 		if (!notificationsSupported() || notificationPromptSeen()) return;
 		if (readChatNotificationsEnabled() || notificationPermission() !== 'default') return;
@@ -3326,25 +3335,7 @@
 			return;
 		}
 		markNotificationPromptSeen();
-		openModal('Enable notifications?', 'Get a browser notification when new messages arrive in HummingChat while you are in another tab or outside the browser.', body => {
-			const wrap = el('div', 'chat-modal-stack');
-			const actions = el('div', 'chat-modal-actions');
-			const later = el('button', 'chat-mini-btn', 'Not now');
-			later.type = 'button';
-			later.addEventListener('click', closeModal);
-			const enable = el('button', 'chat-primary-btn', 'Enable notifications');
-			enable.type = 'button';
-			enable.addEventListener('click', async () => {
-				enable.disabled = true;
-				enable.textContent = 'Enabling…';
-				const enabled = await enableChatNotifications();
-				closeModal();
-				if (!enabled) showNote('Notifications are not enabled. You can turn them on in Settings.', true);
-			});
-			actions.append(later, enable);
-			wrap.append(actions);
-			body.append(wrap);
-		});
+		notifyPrompt.hidden = false;
 	}
 
 	function buildColorControls(parent, draft, onPreview, onSave = () => {}) {
@@ -6009,6 +6000,17 @@
 	modal.addEventListener('click', event => {
 		if (event.target === modal) closeModal();
 	});
+	notifyPromptClose.addEventListener('click', hideNotifyPrompt);
+	notifyPromptLater.addEventListener('click', hideNotifyPrompt);
+	notifyPromptEnable.addEventListener('click', async () => {
+		notifyPromptEnable.disabled = true;
+		notifyPromptEnable.textContent = 'Enabling…';
+		const enabled = await enableChatNotifications();
+		notifyPromptEnable.disabled = false;
+		notifyPromptEnable.textContent = 'Enable notifications';
+		hideNotifyPrompt();
+		if (!enabled) showNote('Notifications are not enabled. You can turn them on in Settings.', true);
+	});
 	document.addEventListener('keydown', event => {
 		if (event.key !== 'Escape') return;
 		if (suggestPop) closeEmojiSuggest();
@@ -6017,6 +6019,7 @@
 		else if (!modal.hidden) closeModal();
 		else if (!panelView.hidden) closePanel();
 		else if (authMode) closeAuth();
+		else if (!notifyPrompt.hidden) hideNotifyPrompt();
 	});
 
 	async function boot() {
