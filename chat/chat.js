@@ -218,7 +218,8 @@
 			restricted,
 			type,
 			postMode: type === 'voice' ? 'all' : restricted ? 'mods' : channelPostMode(channel),
-			media: type === 'voice' ? false : channelMediaOn(channel)
+			media: type === 'voice' ? false : channelMediaOn(channel),
+			createdBy: typeof channel.createdBy === 'string' ? channel.createdBy : ''
 		};
 	}
 
@@ -694,6 +695,12 @@
 		return Boolean(me && me.username.toLowerCase() === PUBLIC_MOD_USERNAME);
 	}
 
+	function publicChannelCanDelete(channel) {
+		if (!me || !channel) return false;
+		if (isPublicModerator()) return true;
+		return Boolean(channel.createdBy && channel.createdBy === me.id);
+	}
+
 	function currentChannelInfo() {
 		if (currentRoom.kind === 'dms') {
 			return { kind: 'dms', channel: null, server: null, name: '', type: 'text', voice: false, postMode: 'none', media: false, restricted: false };
@@ -801,6 +808,12 @@
 
 	function serverCanManageChannels(server) {
 		return serverTierPermission(server, 'channels');
+	}
+
+	function serverChannelCanDelete(server, channel) {
+		if (!me || !server || !channel) return false;
+		if (serverCanManageChannels(server)) return true;
+		return Boolean(channel.createdBy && channel.createdBy === me.id);
 	}
 
 	function serverCanManageSettings(server) {
@@ -2563,7 +2576,8 @@
 			for (const channel of channels) {
 				const roomKey = 'server:' + server.id + ':' + channel.id;
 				const active = currentRoom.kind === 'server' && currentRoom.serverId === server.id && currentRoom.channelId === channel.id;
-				const row = el('div', 'chat-channel-row' + (canManage ? ' has-tools' : ''));
+				const canDelete = serverChannelCanDelete(server, channel) && channels.length > 1;
+				const row = el('div', 'chat-channel-row' + (canManage || canDelete ? ' has-tools' : ''));
 				const btn = el('button', 'chat-channel-link' + (active ? ' is-active' : ''));
 				btn.type = 'button';
 				btn.dataset.roomKey = roomKey;
@@ -2579,18 +2593,20 @@
 					if (currentRoom.key !== roomKey || !panelView.hidden) switchRoom(serverRoom(server, channel));
 				});
 				row.append(btn);
-				if (canManage) {
+				if (canManage || canDelete) {
 					const tools = el('div', 'chat-channel-tools');
-					const editBtn = el('button', 'chat-channel-tool is-edit');
-					editBtn.type = 'button';
-					editBtn.title = 'Rename or edit channel';
-					editBtn.setAttribute('aria-label', 'Edit channel ' + channel.name);
-					editBtn.addEventListener('click', event => {
-						event.stopPropagation();
-						openServerChannelModal(server, channel);
-					});
-					tools.append(editBtn);
-					if (channels.length > 1) {
+					if (canManage) {
+						const editBtn = el('button', 'chat-channel-tool is-edit');
+						editBtn.type = 'button';
+						editBtn.title = 'Rename or edit channel';
+						editBtn.setAttribute('aria-label', 'Edit channel ' + channel.name);
+						editBtn.addEventListener('click', event => {
+							event.stopPropagation();
+							openServerChannelModal(server, channel);
+						});
+						tools.append(editBtn);
+					}
+					if (canDelete) {
 						const delBtn = el('button', 'chat-channel-tool is-danger is-remove');
 						delBtn.type = 'button';
 						delBtn.title = 'Delete channel';
@@ -2613,7 +2629,8 @@
 		for (const channel of publicChannels) {
 			const roomKey = 'server:public:' + channel.id;
 			const active = currentRoom.kind === 'public' && currentRoom.channelId === channel.id;
-			const row = el('div', 'chat-channel-row' + (canManage ? ' has-tools' : ''));
+			const canDelete = publicChannelCanDelete(channel) && channel.id !== RESTRICTED_CHANNEL_ID && publicChannels.length > 1;
+			const row = el('div', 'chat-channel-row' + (canManage || canDelete ? ' has-tools' : ''));
 				const btn = el('button', 'chat-channel-link' + (active ? ' is-active' : ''));
 			btn.type = 'button';
 			btn.dataset.roomKey = roomKey;
@@ -2630,18 +2647,20 @@
 				if (currentRoom.key !== room.key || !panelView.hidden) switchRoom(room);
 			});
 			row.append(btn);
-			if (canManage) {
+			if (canManage || canDelete) {
 				const tools = el('div', 'chat-channel-tools');
-				const editBtn = el('button', 'chat-channel-tool is-edit');
-				editBtn.type = 'button';
-				editBtn.title = 'Rename or edit channel';
-				editBtn.setAttribute('aria-label', 'Edit channel ' + channel.name);
-				editBtn.addEventListener('click', event => {
-					event.stopPropagation();
-					openChannelModal(channel);
-				});
-				tools.append(editBtn);
-				if (channel.id !== RESTRICTED_CHANNEL_ID && publicChannels.length > 1) {
+				if (canManage) {
+					const editBtn = el('button', 'chat-channel-tool is-edit');
+					editBtn.type = 'button';
+					editBtn.title = 'Rename or edit channel';
+					editBtn.setAttribute('aria-label', 'Edit channel ' + channel.name);
+					editBtn.addEventListener('click', event => {
+						event.stopPropagation();
+						openChannelModal(channel);
+					});
+					tools.append(editBtn);
+				}
+				if (canDelete) {
 					const delBtn = el('button', 'chat-channel-tool is-danger is-remove');
 					delBtn.type = 'button';
 					delBtn.title = 'Delete channel';
@@ -4418,8 +4437,8 @@
 	}
 
 	function openChannelDeleteConfirm(channel) {
-		if (!isPublicModerator()) return;
-		if (!channel || channel.id === RESTRICTED_CHANNEL_ID) {
+		if (!channel || !publicChannelCanDelete(channel)) return;
+		if (channel.id === RESTRICTED_CHANNEL_ID) {
 			showNote('The ' + RESTRICTED_CHANNEL_ID + ' channel cannot be deleted.', true);
 			return;
 		}
@@ -4542,8 +4561,8 @@
 
 	function openServerChannelDeleteConfirm(server, channel) {
 		if (!me || !server || !channel) return;
-		if (!serverCanManageChannels(server)) {
-			showNote('You do not have permission to manage channels in this server.', true);
+		if (!serverChannelCanDelete(server, channel)) {
+			showNote('You do not have permission to delete this channel in this server.', true);
 			return;
 		}
 		if (serverChannelsOf(server).length <= 1) {

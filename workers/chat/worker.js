@@ -430,7 +430,8 @@ function normalizePublicChannel(value) {
 		restricted,
 		type,
 		postMode: type === "voice" ? "all" : restricted ? "mods" : settings.postMode,
-		media: type === "voice" ? false : settings.media
+		media: type === "voice" ? false : settings.media,
+		createdBy: cleanUid(value.createdBy) || undefined
 	};
 }
 
@@ -457,7 +458,14 @@ function serverChannels(server) {
 			.filter(channel => channel && typeof channel.id === "string" && typeof channel.name === "string" && channel.name)
 			.map(channel => {
 				const settings = channelSettings(channel, null);
-				return { id: channel.id, name: channel.name, type: settings.type, postMode: settings.postMode, media: settings.media };
+				return {
+					id: channel.id,
+					name: channel.name,
+					type: settings.type,
+					postMode: settings.postMode,
+					media: settings.media,
+					createdBy: cleanUid(channel.createdBy) || undefined
+				};
 			})
 		: [];
 	return list.length ? list : [{ id: "general", name: "general", type: "text", postMode: "all", media: true }];
@@ -1623,7 +1631,7 @@ export class ChatData {
 				return errorResponse(409, "A channel with that name already exists.");
 			}
 			const settings = channelSettings(body, null);
-			const channel = { id: crypto.randomUUID(), name, topic, restricted: false, type: settings.type, postMode: settings.postMode, media: settings.media };
+			const channel = { id: crypto.randomUUID(), name, topic, restricted: false, type: settings.type, postMode: settings.postMode, media: settings.media, createdBy: user.id };
 			channels.push(channel);
 			await storage.put(PUBLIC_CHANNELS_KEY, channels);
 			this.broadcastListsChanged();
@@ -1659,16 +1667,19 @@ export class ChatData {
 		}
 
 		if (method === "POST" && path === "/public/channels/delete") {
-			if (!isPublicModerator(user.username)) {
-				return errorResponse(403, `Only ${PUBLIC_MOD_USERNAME} can manage public channels.`);
-			}
 			const id = String(body.id ?? "");
-			if (id === RESTRICTED_CHANNEL_ID) {
-				return errorResponse(400, "The website-updates channel cannot be deleted.");
-			}
 			const channels = await this.getPublicChannels();
 			const index = channels.findIndex(item => item.id === id);
 			if (index < 0) return errorResponse(404, "That channel no longer exists.");
+			const channel = channels[index];
+			const canManage = isPublicModerator(user.username);
+			const isCreator = Boolean(channel.createdBy && channel.createdBy === user.id);
+			if (!canManage && !isCreator) {
+				return errorResponse(403, `Only ${PUBLIC_MOD_USERNAME} can manage public channels.`);
+			}
+			if (id === RESTRICTED_CHANNEL_ID) {
+				return errorResponse(400, "The website-updates channel cannot be deleted.");
+			}
 			if (channels.length <= 1) return errorResponse(400, "Keep at least one public channel.");
 			channels.splice(index, 1);
 			await storage.put(PUBLIC_CHANNELS_KEY, channels);
@@ -1692,7 +1703,7 @@ export class ChatData {
 				return errorResponse(409, "A channel with that name already exists.");
 			}
 			const settings = channelSettings(body, null);
-			const channel = { id: crypto.randomUUID(), name, type: settings.type, postMode: settings.postMode, media: settings.media };
+			const channel = { id: crypto.randomUUID(), name, type: settings.type, postMode: settings.postMode, media: settings.media, createdBy: user.id };
 			channels.push(channel);
 			server.channels = channels;
 			await storage.put(`server:${server.id}`, server);
@@ -1730,11 +1741,14 @@ export class ChatData {
 			const serverId = String(body.serverId ?? "");
 			const server = await storage.get(`server:${serverId}`);
 			if (!server) return errorResponse(404, "That server does not exist.");
-			if (!serverTierPermission(server, user.id, "channels")) return errorResponse(403, "You do not have permission to manage channels in this server.");
 			const id = String(body.id ?? "");
 			const channels = serverChannels(server);
 			const index = channels.findIndex(item => item.id === id);
 			if (index < 0) return errorResponse(404, "That channel no longer exists.");
+			const channel = channels[index];
+			const canManage = serverTierPermission(server, user.id, "channels");
+			const isCreator = Boolean(channel.createdBy && channel.createdBy === user.id) && await this.isMember(user.id, serverId);
+			if (!canManage && !isCreator) return errorResponse(403, "You do not have permission to delete this channel in this server.");
 			if (channels.length <= 1) return errorResponse(400, "A server needs at least one channel.");
 			channels.splice(index, 1);
 			server.channels = channels;
@@ -1832,9 +1846,9 @@ export class ChatData {
 				const channelName = cleanChannelName(rawName);
 				if (channels.some(existing => existing.name.toLowerCase() === channelName.toLowerCase())) continue;
 				const settings = channelSettings(item && typeof item === "object" ? item : {}, null);
-				channels.push({ id: crypto.randomUUID(), name: channelName, type: settings.type, postMode: settings.postMode, media: settings.media });
+				channels.push({ id: crypto.randomUUID(), name: channelName, type: settings.type, postMode: settings.postMode, media: settings.media, createdBy: user.id });
 			}
-			if (!channels.length) channels.push({ id: crypto.randomUUID(), name: "general", type: "text", postMode: "all", media: true });
+			if (!channels.length) channels.push({ id: crypto.randomUUID(), name: "general", type: "text", postMode: "all", media: true, createdBy: user.id });
 			if (channels.length > MAX_SERVER_CHANNELS) {
 				return errorResponse(400, `Use at most ${MAX_SERVER_CHANNELS} channels.`);
 			}
@@ -1894,7 +1908,7 @@ export class ChatData {
 				const rawId = item && typeof item === "object" ? String(item.id ?? "") : "";
 				const existing = currentChannels.find(channel => channel.id === rawId);
 				const settings = channelSettings(item && typeof item === "object" ? item : {}, existing || null);
-				nextChannels.push({ id: existing ? existing.id : crypto.randomUUID(), name: channelName, type: settings.type, postMode: settings.postMode, media: settings.media });
+				nextChannels.push({ id: existing ? existing.id : crypto.randomUUID(), name: channelName, type: settings.type, postMode: settings.postMode, media: settings.media, createdBy: existing ? existing.createdBy : user.id });
 			}
 			if (!nextChannels.length) return errorResponse(400, "A server needs at least one channel.");
 			if (nextChannels.length > MAX_SERVER_CHANNELS) return errorResponse(400, `This server allows at most ${MAX_SERVER_CHANNELS} channels.`);
