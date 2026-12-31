@@ -6,17 +6,14 @@
   const SITE_ROOT_URL = new URL('.', SITE_SCRIPT_URL);
   const SETTINGS_KEY = 'hummingbird_site_preferences_v1';
   const LEGACY_SETTINGS_KEY = 'hummingbird-site-settings-v2';
-  const LIGHTWEIGHT_CHOICE_KEY = 'hummingbird_lightweight_chosen_v1';
   const LOGO_URL = 'img/humminglogo.png';
   const DEFAULT_FAVICON = 'img/humming.png?v=20261222-favicon-pixel-bird-v3';
   const SITE_APPEARANCE_RUNTIME_KEY = 'hummingbird_site_appearance_runtime_v1';
   const SITE_APPEARANCE_CHANNEL_NAME = 'hummingbird-site-appearance-v1';
-  const RUNTIME_VERSION = '20261231-low-power-v1';
+  const SLOW_DEVICE_PROMPT_KEY = 'hummingbird_slow_device_prompt_v1';
+  const RUNTIME_VERSION = '20261231-perf-v1';
   const BACKGROUND_IMAGE_DB_NAME = 'hummingbird-site-background-image-v1';
   const BACKGROUND_IMAGE_STORE_NAME = 'images';
-  const LOW_POWER_DEVICE = (navigator.hardwareConcurrency || 8) <= 4
-    || (navigator.deviceMemory || 8) <= 4
-    || navigator.connection?.saveData === true;
   let siteAppearanceChannel = null;
   const DEFAULTS = {
     brightness: 'normal',
@@ -110,14 +107,6 @@
   let eventsCatalog = [];
   let eventsCatalogLoaded = false;
   let eventsCatalogPromise = null;
-
-  function effectiveLightweight(source) {
-    try {
-      if (source.lightweight === true) return true;
-      if (source.lightweight === false && localStorage.getItem(LIGHTWEIGHT_CHOICE_KEY) === '1') return false;
-    } catch (_) {}
-    return LOW_POWER_DEVICE;
-  }
 
   function readSettings() {
     let stored = {};
@@ -303,7 +292,7 @@
       accent,
       customAccent,
       fontScale: source.fontScale ?? DEFAULTS.fontScale,
-      lightweight: effectiveLightweight(source),
+      lightweight: source.lightweight ?? (localStorage.getItem('extreme_lightweight') === 'true'),
       customContextMenu: source.customContextMenu ?? DEFAULTS.customContextMenu,
       reducedMotion: source.reducedMotion ?? source.motion ?? DEFAULTS.reducedMotion,
       compactCards: source.compactCards ?? source.compact ?? DEFAULTS.compactCards,
@@ -883,6 +872,45 @@
     applySettings();
   });
 
+  function isReallySlowDevice() {
+    const cores = Number(navigator.hardwareConcurrency);
+    const memory = Number(navigator.deviceMemory);
+    const oneCore = Number.isFinite(cores) && cores > 0 && cores <= 1;
+    const lowMemory = Number.isFinite(memory) && memory > 0 && memory <= 2;
+    return oneCore || lowMemory;
+  }
+
+  function maybeShowSlowDevicePrompt() {
+    if (!isReallySlowDevice() || settings.lightweight) return;
+    try {
+      if (localStorage.getItem(SLOW_DEVICE_PROMPT_KEY)) return;
+    } catch (_) {}
+    if (document.getElementById('slowDevicePrompt')) return;
+    const prompt = document.createElement('div');
+    prompt.id = 'slowDevicePrompt';
+    prompt.className = 'slow-device-prompt';
+    prompt.setAttribute('role', 'dialog');
+    prompt.setAttribute('aria-label', 'Lightweight mode suggestion');
+    prompt.innerHTML = '<p>Your device is really slow. Enable lightweight mode?</p>'
+      + '<div class="slow-device-prompt-actions">'
+      + '<button type="button" id="slowDeviceDismiss">No thanks</button>'
+      + '<button type="button" id="slowDeviceEnable">Enable</button>'
+      + '</div>';
+    document.body.appendChild(prompt);
+    prompt.querySelector('#slowDeviceDismiss').addEventListener('click', () => {
+      try { localStorage.setItem(SLOW_DEVICE_PROMPT_KEY, 'dismissed'); } catch (_) {}
+      prompt.remove();
+    });
+    prompt.querySelector('#slowDeviceEnable').addEventListener('click', () => {
+      settings.lightweight = true;
+      try { localStorage.setItem(SLOW_DEVICE_PROMPT_KEY, 'enabled'); } catch (_) {}
+      saveSettings();
+      applySettings();
+      syncSettingsControls();
+      prompt.remove();
+    });
+  }
+
   function initialize() {
     clearLegacyAccountData();
     clearHardRefreshMarker();
@@ -916,6 +944,7 @@
     bindHomeLogoRefresh();
     injectContextMenu();
     bindGlobalKeys();
+    window.setTimeout(maybeShowSlowDevicePrompt, 1000);
   }
 
   function clearHardRefreshMarker() {
@@ -1068,7 +1097,7 @@
       body.style.setProperty('background-size', 'cover', 'important');
       body.style.setProperty('background-position', 'center center', 'important');
       body.style.setProperty('background-repeat', 'no-repeat', 'important');
-      body.style.setProperty('background-attachment', settings.lightweight ? 'scroll' : 'fixed', 'important');
+      body.style.setProperty('background-attachment', 'fixed', 'important');
     } else {
       body.style.removeProperty('background-image');
       body.style.removeProperty('background-size');
@@ -1088,7 +1117,10 @@
         body.style.setProperty('--solid-page-background', SOLID_BACKGROUND_COLORS[settings.background]);
       } else if (settings.background === 'custom') body.classList.add('custom-background');
     }
-    if (settings.lightweight) body.classList.add('lightweight-mode');
+    if (settings.lightweight) {
+      body.classList.add('lightweight-mode');
+      document.getElementById('slowDevicePrompt')?.remove();
+    }
     if (surfaceStyle !== 'glass') body.classList.add('no-glass');
     if (settings.reducedMotion) body.classList.add('reduced-motion');
     if (settings.compactCards) body.classList.add('compact-cards');
@@ -1215,7 +1247,7 @@
     ]);
     const preset = availableLiquidBackgrounds.has(settings.liquidGlassPreset)
       ? settings.liquidGlassPreset : 'custom';
-    const imageUrl = new URL('backgrounds/liquid-glass/' + preset + '.webp', SITE_ROOT_URL).href;
+    const imageUrl = new URL('backgrounds/liquid-glass/' + preset + '.png', SITE_ROOT_URL).href;
     let backgroundImage = 'url("' + imageUrl + '")';
     let blendMode = 'normal';
 
@@ -1350,8 +1382,6 @@
     // repaint these tiles white or solid black. Keep only a very light smoky tint.
     const style = existing || document.createElement('style');
     style.id = styleId;
-    const tabFilter = settings.lightweight ? 'none' : 'blur(15px) saturate(135%)';
-    const tabShadow = settings.lightweight ? 'none' : 'inset 0 1px 0 rgba(255,255,255,.18),0 1px 7px rgba(0,0,0,.055)';
     style.textContent = `
       html body.light-background #siteHeader .site-header-actions > a.site-tab {
         background:rgba(8,14,22,.045) !important;
@@ -1359,9 +1389,9 @@
         background-image:none !important;
         color:#fff !important;
         border-color:rgba(255,255,255,.24) !important;
-        box-shadow:${tabShadow} !important;
-        backdrop-filter:${tabFilter} !important;
-        -webkit-backdrop-filter:${tabFilter} !important;
+        box-shadow:inset 0 1px 0 rgba(255,255,255,.18),0 1px 7px rgba(0,0,0,.055) !important;
+        backdrop-filter:blur(15px) saturate(135%) !important;
+        -webkit-backdrop-filter:blur(15px) saturate(135%) !important;
       }
       html body.light-background #siteHeader .site-header-actions > a.site-tab:hover,
       html body.light-background #siteHeader .site-header-actions > a.site-tab:focus-visible {
@@ -1670,7 +1700,6 @@
 
         <section class="settings-section"><h3>Performance &amp; controls</h3>
           <label class="settings-check"><input id="settingLightweight" type="checkbox"><span>Lightweight mode</span></label>
-          <p class="settings-description">Turns off motion, blur, and shadows. It turns on by default on low-power devices. Turn it off to bring those effects back.</p>
           <label class="settings-check"><input id="settingContextMenu" type="checkbox"><span>Use the custom right-click menu</span></label>
         </section>
 
@@ -1692,8 +1721,8 @@
     document.getElementById('settingsImportFile').addEventListener('change', importSiteDataFile);
     document.getElementById('settingsSearch').addEventListener('input', event => filterSettingsSections(event.target.value));
     document.getElementById('settingsReset').addEventListener('click', () => {
-      settings = { ...DEFAULTS, eventStates: {}, pastAccentColors: [], lightweight: LOW_POWER_DEVICE };
-      try { localStorage.removeItem(LIGHTWEIGHT_CHOICE_KEY); } catch (_) {}
+      settings = { ...DEFAULTS, eventStates: {}, pastAccentColors: [] };
+      try { localStorage.removeItem(SLOW_DEVICE_PROMPT_KEY); } catch (_) {}
       if (customBackgroundImage) URL.revokeObjectURL(customBackgroundImage);
       customBackgroundImage = '';
       customBackgroundImageIsLight = false;
@@ -2468,9 +2497,6 @@
       if (accentSelect) accentSelect.value = 'custom';
     }
     if (key === 'surfaceStyle') settings.liquidGlass = settings.surfaceStyle === 'glass';
-    if (key === 'lightweight') {
-      try { localStorage.setItem(LIGHTWEIGHT_CHOICE_KEY, '1'); } catch (_) {}
-    }
     saveSettings();
     applySettings();
     updateBackgroundPicker();
