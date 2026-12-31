@@ -56,8 +56,8 @@
 	const NOTIFY_PROMPT_KEY = 'humming-chat-notify-prompted';
 	const GUEST_ID_KEY = 'humming-chat-guest-id';
 	const PUSH_PUBLIC_KEY = 'BAkbT3ytTavET7fo9hYX_D6tyGM4nCrbzq-WPZ1ESiZ8iFgKkUhXwsB0KzVuTAv3BQ4nHEYW7THd_j90h4qu2Jo';
-	const PUSH_SW_URL = 'notify-sw.js?v=20261231-push-v1';
-	const NOTIFY_SW_SCOPE = './';
+	const PUSH_SW_URL = 'chat/notify-sw.js?v=20261231-push-v2';
+	const NOTIFY_SW_SCOPE = 'chat/';
 	const VOICE_WAVE_BARS = 16;
 	const VOICE_SPECTRO_BANDS = 24;
 	const FALLBACK_EMOJI_CATEGORIES = Object.freeze([
@@ -559,7 +559,8 @@
 		}
 		saveChatNotificationsEnabled(true);
 		markNotificationPromptSeen();
-		await syncPushSubscription(true);
+		const pushReady = await syncPushSubscription(true);
+		if (!pushReady) showNote('Notifications could not connect to the push service. Reload the page and try again.', true);
 		return true;
 	}
 
@@ -3956,7 +3957,28 @@
 						mediaLabel.append(mediaInput, el('span', '', 'Images'));
 						row.append(modeSelect, mediaLabel);
 					}
-					if (channels.length > 1) {
+					if (channel.id) {
+						if (channels.length > 1) {
+							const deleteBtn = el('button', 'chat-channel-delete-btn', 'Delete channel');
+							deleteBtn.type = 'button';
+							deleteBtn.addEventListener('click', () => {
+								const liveServer = findServer(server.id) || server;
+								const liveChannel = serverChannelsOf(liveServer).find(item => item.id === channel.id);
+								if (!liveChannel) {
+									const idx = channels.findIndex(item => item.id === channel.id);
+									if (idx >= 0) channels.splice(idx, 1);
+									paintChannels();
+									return;
+								}
+								openServerChannelDeleteConfirm(liveServer, liveChannel, () => {
+									const idx = channels.findIndex(item => item.id === channel.id);
+									if (idx >= 0) channels.splice(idx, 1);
+									if (!panelView.hidden) refreshPanel();
+								});
+							});
+							row.append(deleteBtn);
+						}
+					} else if (channels.length > 1) {
 						const removeBtn = el('button', 'chat-mini-btn', 'Remove');
 						removeBtn.type = 'button';
 						removeBtn.addEventListener('click', () => {
@@ -4785,44 +4807,80 @@
 		});
 	}
 
-	function openChannelDeleteConfirm(channel) {
-		if (!channel || !publicChannelCanDelete(channel)) return;
-		if (channel.id === RESTRICTED_CHANNEL_ID) {
-			showNote('The ' + RESTRICTED_CHANNEL_ID + ' channel cannot be deleted.', true);
-			return;
-		}
-		openModal('Delete channel', '', body => {
+	function openChannelDeleteModal(options) {
+		const channelName = options.channelName;
+		openModal('Delete channel', '', modalBody => {
 			const wrap = el('div', 'chat-modal-stack');
-			wrap.append(el('p', 'chat-modal-text', 'Delete #' + channel.name + '? Its messages will be removed for everyone. This cannot be undone.'));
+			wrap.append(el('p', 'chat-modal-text', 'Delete #' + channelName + '? This will permanently delete the channel and all its messages. This action cannot be undone.'));
+			const field = el('label', 'chat-modal-field');
+			field.append(el('span', '', 'Type ' + channelName + ' to confirm'));
+			const input = el('input');
+			input.type = 'text';
+			input.autocomplete = 'off';
+			input.spellcheck = false;
+			input.placeholder = channelName;
+			field.append(input);
+			const hint = el('p', 'chat-modal-hint', 'Channel names are case-sensitive.');
+			const errorEl = el('p', 'chat-auth-error');
+			errorEl.hidden = true;
+			errorEl.setAttribute('role', 'alert');
 			const actions = el('div', 'chat-modal-actions');
 			const cancel = el('button', 'chat-mini-btn', 'Cancel');
 			cancel.type = 'button';
 			cancel.addEventListener('click', closeModal);
 			const del = el('button', 'chat-primary-btn is-danger', 'Delete channel');
 			del.type = 'button';
+			const sync = () => {
+				del.disabled = input.disabled || input.value.trim() !== channelName;
+			};
+			input.addEventListener('input', sync);
+			sync();
 			del.addEventListener('click', async () => {
+				if (input.value.trim() !== channelName) return;
 				del.disabled = true;
 				cancel.disabled = true;
+				input.disabled = true;
+				errorEl.hidden = true;
 				const oldLabel = del.textContent;
 				del.textContent = 'Deleting…';
 				try {
-					const data = await api('/public/channels/delete', { method: 'POST', body: { id: channel.id } });
-					if (data && Array.isArray(data.channels)) applyPublicChannels(data.channels);
-					else await refreshPublicChannels();
+					const data = await api(options.endpoint, { method: 'POST', body: options.body });
 					closeModal();
-					if (currentRoom.kind === 'public' && currentRoom.channelId === channel.id) switchRoom(publicHomeRoom());
-					else syncPublicChannelView();
+					await options.onDeleted(data);
 					showNote('Channel deleted.');
 				} catch (error) {
 					del.disabled = false;
 					cancel.disabled = false;
+					input.disabled = false;
 					del.textContent = oldLabel;
-					showNote(error && error.message ? error.message : 'Could not delete the channel. Try again.', true);
+					errorEl.textContent = error && error.message ? error.message : 'Could not delete the channel. Try again.';
+					errorEl.hidden = false;
+					sync();
 				}
 			});
 			actions.append(cancel, del);
-			wrap.append(actions);
-			body.append(wrap);
+			wrap.append(field, hint, errorEl, actions);
+			modalBody.append(wrap);
+			window.setTimeout(() => input.focus(), 0);
+		});
+	}
+
+	function openChannelDeleteConfirm(channel) {
+		if (!channel || !publicChannelCanDelete(channel)) return;
+		if (channel.id === RESTRICTED_CHANNEL_ID) {
+			showNote('The ' + RESTRICTED_CHANNEL_ID + ' channel cannot be deleted.', true);
+			return;
+		}
+		openChannelDeleteModal({
+			channelName: channel.name,
+			endpoint: '/public/channels/delete',
+			body: { id: channel.id },
+			onDeleted: async data => {
+				if (data && Array.isArray(data.channels)) applyPublicChannels(data.channels);
+				else await refreshPublicChannels();
+				if (currentRoom.kind === 'public' && currentRoom.channelId === channel.id) switchRoom(publicHomeRoom());
+				else syncPublicChannelView();
+			}
 		});
 	}
 
@@ -4856,6 +4914,18 @@
 			cancel.addEventListener('click', closeModal);
 			const save = el('button', 'chat-primary-btn', editing ? 'Save changes' : 'Create channel');
 			save.type = 'submit';
+			if (editing && serverChannelCanDelete(server, channel) && serverChannelsOf(server).length > 1) {
+				const deleteBtn = el('button', 'chat-channel-delete-btn', 'Delete channel');
+				deleteBtn.type = 'button';
+				deleteBtn.addEventListener('click', () => {
+					const liveServer = findServer(server.id) || server;
+					const liveChannel = serverChannelsOf(liveServer).find(item => item.id === channel.id) || channel;
+					openServerChannelDeleteConfirm(liveServer, liveChannel, updated => {
+						if (!panelView.hidden) refreshPanel();
+					});
+				});
+				actions.append(deleteBtn);
+			}
 			actions.append(cancel, save);
 			formEl.append(nameField);
 			const perms = buildChannelPermissionFields(formEl, editing ? channel : null, { kind: 'server' });
@@ -4908,7 +4978,7 @@
 		});
 	}
 
-	function openServerChannelDeleteConfirm(server, channel) {
+	function openServerChannelDeleteConfirm(server, channel, afterDelete) {
 		if (!me || !server || !channel) return;
 		if (!serverChannelCanDelete(server, channel)) {
 			showNote('You do not have permission to delete this channel in this server.', true);
@@ -4918,47 +4988,23 @@
 			showNote('A server needs at least one channel.', true);
 			return;
 		}
-		openModal('Delete channel', '', body => {
-			const wrap = el('div', 'chat-modal-stack');
-			wrap.append(el('p', 'chat-modal-text', 'Delete #' + channel.name + '? Its messages will be removed for everyone. This cannot be undone.'));
-			const actions = el('div', 'chat-modal-actions');
-			const cancel = el('button', 'chat-mini-btn', 'Cancel');
-			cancel.type = 'button';
-			cancel.addEventListener('click', closeModal);
-			const del = el('button', 'chat-primary-btn is-danger', 'Delete channel');
-			del.type = 'button';
-			del.addEventListener('click', async () => {
-				del.disabled = true;
-				cancel.disabled = true;
-				const oldLabel = del.textContent;
-				del.textContent = 'Deleting…';
-				try {
-					const data = await api('/servers/channels/delete', {
-						method: 'POST',
-						body: { serverId: server.id, id: channel.id }
-					});
-					const updated = applyServerUpdate(data && data.server);
-					closeModal();
-					if (currentRoom.kind === 'server' && currentRoom.serverId === server.id && currentRoom.channelId === channel.id) {
-						const nextChannels = updated ? serverChannelsOf(updated) : [];
-						if (updated && nextChannels.length) switchRoom(serverRoom(updated, nextChannels[0]));
-						else switchRoom(publicHomeRoom());
-					} else {
-						renderSidebar();
-						refreshRoomHeader();
-						if (!panelView.hidden) refreshPanel();
-					}
-					showNote('Channel deleted.');
-				} catch (error) {
-					del.disabled = false;
-					cancel.disabled = false;
-					del.textContent = oldLabel;
-					showNote(error && error.message ? error.message : 'Could not delete the channel. Try again.', true);
+		openChannelDeleteModal({
+			channelName: channel.name,
+			endpoint: '/servers/channels/delete',
+			body: { serverId: server.id, id: channel.id },
+			onDeleted: data => {
+				const updated = applyServerUpdate(data && data.server);
+				if (currentRoom.kind === 'server' && currentRoom.serverId === server.id && currentRoom.channelId === channel.id) {
+					const nextChannels = updated ? serverChannelsOf(updated) : [];
+					if (updated && nextChannels.length) switchRoom(serverRoom(updated, nextChannels[0]));
+					else switchRoom(publicHomeRoom());
+				} else {
+					renderSidebar();
+					refreshRoomHeader();
 				}
-			});
-			actions.append(cancel, del);
-			wrap.append(actions);
-			body.append(wrap);
+				if (typeof afterDelete === 'function') afterDelete(updated);
+				else if (!panelView.hidden) refreshPanel();
+			}
 		});
 	}
 

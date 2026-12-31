@@ -1380,6 +1380,28 @@
 		}
 		.chat-channel-hash { color:var(--page-muted); font-weight:750; }
 		.chat-channel-edit-row .chat-inline-input { flex:1 1 150px; width:auto; }
+		.chat-channel-delete-btn {
+			flex:0 0 auto;
+			padding:5px 6px;
+			border:0 !important;
+			border-radius:4px;
+			background:transparent !important;
+			color:#ff8b80 !important;
+			font:inherit;
+			font-size:.74rem;
+			font-weight:700;
+			line-height:1.2;
+			box-shadow:none !important;
+			backdrop-filter:none !important;
+			-webkit-backdrop-filter:none !important;
+			transform:none !important;
+			cursor:pointer;
+		}
+		.chat-channel-delete-btn:hover {
+			background:color-mix(in srgb, #ef6b6b 18%, transparent) !important;
+			color:#ffb0a6 !important;
+			transform:none !important;
+		}
 		.chat-server-group {
 			display:flex;
 			flex-direction:column;
@@ -3013,6 +3035,6 @@
 	</div>
 	<script src="global-utils.js?v=20261231-chat-notify-v1"></script>
 	<script src="chat/emojis.js?v=20261230-local-svg-v1"></script>
-	<script src="chat/chat.js?v=20261231-chat-notify-popup-v1"></script>
+	<script src="chat/chat.js?v=20261231-chat-push-fix-v1"></script>
 </body>
 </html>
