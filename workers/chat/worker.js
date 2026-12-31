@@ -556,10 +556,13 @@ async function hmacSha256(keyBytes, dataBytes) {
 	return new Uint8Array(await crypto.subtle.sign("HMAC", key, dataBytes));
 }
 
-function pushEndpointAllowed(hostname) {
+function pushEndpointAllowed(hostname, pathname) {
 	const host = String(hostname || "").toLowerCase();
-	return host === "fcm.googleapis.com" || host.endsWith(".fcm.googleapis.com") ||
-		host === "updates.push.services.mozilla.com" || host === "push.services.mozilla.com" ||
+	const path = String(pathname || "");
+	if (host === "fcm.googleapis.com" || host.endsWith(".fcm.googleapis.com") || host === "google.com" || host.endsWith(".google.com")) {
+		return path.startsWith("/fcm/send/");
+	}
+	return host === "updates.push.services.mozilla.com" || host === "push.services.mozilla.com" ||
 		host === "web.push.apple.com" || host.endsWith(".push.apple.com") ||
 		host === "notify.windows.com" || host.endsWith(".notify.windows.com");
 }
@@ -570,7 +573,7 @@ function normalizePushSubscription(value) {
 	if (!endpoint || endpoint.length > 2048) return null;
 	try {
 		const url = new URL(endpoint);
-		if (url.protocol !== "https:" || !pushEndpointAllowed(url.hostname)) return null;
+		if (url.protocol !== "https:" || !pushEndpointAllowed(url.hostname, url.pathname)) return null;
 	} catch (_) {
 		return null;
 	}
