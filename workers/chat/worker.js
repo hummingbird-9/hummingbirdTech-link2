@@ -689,6 +689,19 @@ export class ChatRoom {
 			const name = String(url.searchParams.get("name") || "").trim().toLowerCase();
 			return jsonResponse({ inUse: this.guestNameInUse(name) });
 		}
+		if (url.pathname === "/clear") {
+			if (request.headers.get(INTERNAL_HEADER) !== "1") {
+				return new Response("Not found.", { status: 404 });
+			}
+			this.broadcast({ type: "room_deleted" });
+			for (const client of this.ctx.getWebSockets()) {
+				try {
+					client.close(1000, "Room deleted.");
+				} catch (_) {}
+			}
+			await this.ctx.storage.deleteAll();
+			return jsonResponse({ ok: true });
+		}
 		if (url.pathname !== "/ws") {
 			return new Response("Not found.", { status: 404 });
 		}
@@ -2187,6 +2200,52 @@ export class ChatData {
 			await storage.put(`userv:${user.id}:${server.id}`, { serverId: server.id });
 			this.broadcastListsChanged();
 			return jsonResponse({ server: await this.serverView(server) }, 201);
+		}
+
+		if (method === "POST" && path === "/servers/delete") {
+			const serverId = String(body.serverId ?? "");
+			const server = await storage.get(`server:${serverId}`);
+			if (!server) return errorResponse(404, "That server does not exist.");
+			if (server.ownerId !== user.id) return errorResponse(403, "Only the server owner can delete this server.");
+			if (String(body.confirmName ?? "").trim() !== server.name) {
+				return errorResponse(400, "Type the server name exactly to confirm.");
+			}
+			const channels = serverChannels(server);
+			for (const channel of channels) {
+				const room = `server:${serverId}:${channel.id}`;
+				try {
+					const stub = this.env.CHAT_ROOM.get(this.env.CHAT_ROOM.idFromName(roomStorageName(room)));
+					await stub.fetch(new Request("https://chat-room/clear", {
+						method: "POST",
+						headers: { [INTERNAL_HEADER]: "1" }
+					}));
+				} catch (_) {}
+			}
+			const members = await storage.list({ prefix: `member:${serverId}:` });
+			const deleteKeys = [`server:${serverId}`, `servericon:${serverId}`];
+			for (const [key, member] of members) {
+				deleteKeys.push(key);
+				const memberId = cleanUid(member && member.userId) || cleanUid(String(key).slice(`member:${serverId}:`.length));
+				if (memberId) deleteKeys.push(`userv:${memberId}:${serverId}`);
+			}
+			const invites = await storage.list({ prefix: "invite:" });
+			for (const key of invites.keys()) {
+				if (String(key).endsWith(`:${serverId}`)) deleteKeys.push(key);
+			}
+			const tickets = await storage.list({ prefix: "ticket:" });
+			for (const [key, record] of tickets) {
+				if (record && String(record.room || "").startsWith(`server:${serverId}:`)) deleteKeys.push(key);
+			}
+			const uploads = await storage.list({ prefix: "upload:" });
+			for (const [key, record] of uploads) {
+				if (!record || typeof record !== "object" || String(record.room || "").indexOf(`server:${serverId}:`) !== 0) continue;
+				deleteKeys.push(key);
+				const chunks = Number.isInteger(record.chunks) ? record.chunks : 0;
+				for (let index = 0; index < chunks; index += 1) deleteKeys.push(`upload:${record.id}:${index}`);
+			}
+			await storage.delete([...new Set(deleteKeys)]);
+			this.broadcastListsChanged();
+			return jsonResponse({ ok: true, id: serverId });
 		}
 
 		if (method === "POST" && path === "/servers/settings") {
