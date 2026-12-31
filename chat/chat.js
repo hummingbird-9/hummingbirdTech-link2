@@ -53,6 +53,7 @@
 	const TWEMOJI_SCRIPT = 'chat/twemoji.min.js?v=twemoji-14.0.2';
 	const RECENT_EMOJIS_KEY = 'humming-chat-recent-emojis';
 	const VOICE_VISUAL_KEY = 'humming-chat-voice-visual';
+	const NOTIFY_PROMPT_KEY = 'humming-chat-notify-prompted';
 	const VOICE_WAVE_BARS = 16;
 	const VOICE_SPECTRO_BANDS = 24;
 	const FALLBACK_EMOJI_CATEGORIES = Object.freeze([
@@ -358,6 +359,121 @@
 		}
 	}
 
+	function notificationsSupported() {
+		return typeof window !== 'undefined' && 'Notification' in window;
+	}
+
+	function notificationPermission() {
+		if (!notificationsSupported()) return 'unsupported';
+		const permission = window.Notification.permission;
+		return permission === 'granted' || permission === 'denied' ? permission : 'default';
+	}
+
+	function readChatNotificationsEnabled() {
+		return readJson(SETTINGS_KEY).chatNotifications === true;
+	}
+
+	function saveChatNotificationsEnabled(enabled) {
+		const saved = readJson(SETTINGS_KEY);
+		saved.chatNotifications = Boolean(enabled);
+		try {
+			localStorage.setItem(SETTINGS_KEY, JSON.stringify(saved));
+		} catch (_) {}
+	}
+
+	function chatNotificationsActive() {
+		return readChatNotificationsEnabled() && notificationPermission() === 'granted';
+	}
+
+	function notificationPromptSeen() {
+		try {
+			return localStorage.getItem(NOTIFY_PROMPT_KEY) === '1';
+		} catch (_) {
+			return false;
+		}
+	}
+
+	function markNotificationPromptSeen() {
+		try {
+			localStorage.setItem(NOTIFY_PROMPT_KEY, '1');
+		} catch (_) {}
+	}
+
+	function requestNotificationPermission() {
+		if (!notificationsSupported()) return Promise.resolve('unsupported');
+		return new Promise(resolve => {
+			let settled = false;
+			const finish = value => {
+				if (settled) return;
+				settled = true;
+				const current = notificationPermission();
+				resolve(value === 'granted' || value === 'denied' || value === 'default' ? value : current);
+			};
+			try {
+				const result = window.Notification.requestPermission(finish);
+				if (result && typeof result.then === 'function') {
+					result.then(finish, () => finish(notificationPermission()));
+				}
+			} catch (_) {
+				finish(notificationPermission());
+			}
+		});
+	}
+
+	async function enableChatNotifications() {
+		if (!notificationsSupported()) {
+			showNote('This browser does not support notifications.', true);
+			return false;
+		}
+		let permission = notificationPermission();
+		if (permission === 'default') permission = await requestNotificationPermission();
+		if (permission !== 'granted') {
+			saveChatNotificationsEnabled(false);
+			showNote(permission === 'denied'
+				? 'Notifications are blocked. Allow them for this site in your browser settings.'
+				: 'Notifications were not enabled.', true);
+			return false;
+		}
+		saveChatNotificationsEnabled(true);
+		markNotificationPromptSeen();
+		return true;
+	}
+
+	function showChatNotification(message) {
+		if (!chatNotificationsActive()) return;
+		if (!document.hidden && document.hasFocus()) return;
+		if (isOwn(message)) return;
+		const info = currentChannelInfo();
+		let label = '';
+		if (info.kind === 'public' || info.kind === 'server') label = '#' + info.name;
+		const sender = message.name || 'Someone';
+		const title = label ? sender + ' in ' + label : sender;
+		let body = String(message.text || '').replace(/\s+/g, ' ').trim();
+		if (message.explicit === true && !showExplicitWords) body = 'Hidden message';
+		if (!body && message.gif) body = 'Sent a GIF';
+		if (!body && message.image) body = 'Sent an image';
+		if (!body) body = 'New message';
+		if (body.length > 160) body = body.slice(0, 157) + '…';
+		let notification;
+		try {
+			notification = new window.Notification(title, {
+				body,
+				tag: 'hummingchat-' + currentRoom.key,
+				icon: new URL('hummingchat-icn.jpg', location.href).href
+			});
+		} catch (_) {
+			return;
+		}
+		notification.onclick = () => {
+			try {
+				window.focus();
+			} catch (_) {}
+			try {
+				notification.close();
+			} catch (_) {}
+		};
+	}
+
 	function normalizeColor(value) {
 		const color = String(value ?? '').trim();
 		return /^#[0-9a-fA-F]{6}$/.test(color) ? color.toLowerCase() : '';
@@ -479,6 +595,8 @@
 	let modalReturnFocus = null;
 	let modalCleanup = null;
 	let panelRenderer = null;
+	let notifyPanelSync = null;
+	let notifyPromptRetries = 0;
 	let flashTimer = 0;
 	const ownIds = new Set();
 	const pending = new Map();
@@ -2276,6 +2394,7 @@
 			const wasPending = pending.delete(data.message.id);
 			addMessage(data.message);
 			if (wasPending) showNote(DEFAULT_NOTE);
+			else if (!isOwn(data.message)) showChatNotification(data.message);
 		} else if (data.type === 'message_update' && isMessage(data.message)) {
 			const index = messages.findIndex(item => item.id === data.message.id);
 			if (index >= 0) {
@@ -2978,6 +3097,7 @@
 		panelView.hidden = true;
 		roomView.hidden = false;
 		panelRenderer = null;
+		notifyPanelSync = null;
 		panelBody.replaceChildren();
 		panelTitle.textContent = '';
 		panelSubtitle.textContent = '';
@@ -2990,6 +3110,74 @@
 		panelBody.replaceChildren();
 		panelRenderer(panelBody);
 		panelBody.scrollTop = scroll;
+	}
+
+	function buildNotificationsSection(body) {
+		const section = addPanelSection(body, 'Notifications', 'Get a browser notification for new messages in this chat when you are in another tab or outside the browser.');
+		const label = el('label', 'chat-check-field');
+		const input = el('input');
+		input.type = 'checkbox';
+		label.append(input, el('span', '', 'Enable notifications'));
+		const status = el('p', 'chat-panel-hint', '');
+		const sync = () => {
+			const supported = notificationsSupported();
+			const permission = notificationPermission();
+			input.disabled = !supported;
+			input.checked = chatNotificationsActive();
+			status.classList.toggle('is-error', !supported || permission === 'denied');
+			if (!supported) status.textContent = 'This browser does not support notifications.';
+			else if (permission === 'denied') status.textContent = 'Notifications are blocked. Allow them for this site in your browser settings.';
+			else if (input.checked) status.textContent = 'Notifications are on.';
+			else status.textContent = 'Notifications are off.';
+		};
+		input.addEventListener('change', async () => {
+			if (!input.checked) {
+				saveChatNotificationsEnabled(false);
+				sync();
+				return;
+			}
+			input.disabled = true;
+			const enabled = await enableChatNotifications();
+			input.disabled = !notificationsSupported();
+			sync();
+			if (enabled) showNote('Notifications are on.');
+		});
+		section.append(label, status);
+		notifyPanelSync = sync;
+		sync();
+		return section;
+	}
+
+	function maybePromptNotifications() {
+		if (!notificationsSupported() || notificationPromptSeen()) return;
+		if (readChatNotificationsEnabled() || notificationPermission() !== 'default') return;
+		if (!modal.hidden) {
+			if (notifyPromptRetries < 10) {
+				notifyPromptRetries += 1;
+				window.setTimeout(maybePromptNotifications, 1500);
+			}
+			return;
+		}
+		markNotificationPromptSeen();
+		openModal('Enable notifications?', 'Get a browser notification when new messages arrive in HummingChat while you are in another tab or outside the browser.', body => {
+			const wrap = el('div', 'chat-modal-stack');
+			const actions = el('div', 'chat-modal-actions');
+			const later = el('button', 'chat-mini-btn', 'Not now');
+			later.type = 'button';
+			later.addEventListener('click', closeModal);
+			const enable = el('button', 'chat-primary-btn', 'Enable notifications');
+			enable.type = 'button';
+			enable.addEventListener('click', async () => {
+				enable.disabled = true;
+				enable.textContent = 'Enabling…';
+				const enabled = await enableChatNotifications();
+				closeModal();
+				if (!enabled) showNote('Notifications are not enabled. You can turn them on in Settings.', true);
+			});
+			actions.append(later, enable);
+			wrap.append(actions);
+			body.append(wrap);
+		});
 	}
 
 	function buildColorControls(parent, draft, onPreview, onSave = () => {}) {
@@ -3094,6 +3282,7 @@
 				saveGuestStyle();
 				renderAccount();
 			});
+			buildNotificationsSection(body);
 			const actions = el('div', 'chat-panel-actions');
 			const doneBtn = el('button', 'chat-panel-submit', 'Done');
 			doneBtn.type = 'button';
@@ -3114,7 +3303,7 @@
 			body.append(actions);
 			addPanelSection(body, 'Profile picture and status', 'Create an account to set a profile picture, status, and synced name style.');
 		};
-		openPanel('Settings', 'Guest name and chat look', render);
+		openPanel('Settings', 'Guest name, notifications, and chat look', render);
 	}
 
 	function openProfileSettings() {
@@ -3243,6 +3432,8 @@
 			saveRow.append(saveBtn);
 			styleSection.append(saveRow);
 
+			buildNotificationsSection(body);
+
 			const accountSection = addPanelSection(body, 'Account', 'Usernames are unique and cannot be changed.');
 			accountSection.append(el('p', 'chat-panel-section-text', 'Signed in as ' + me.username));
 			const logoutBtn = el('button', 'chat-mini-btn', 'Log out');
@@ -3253,7 +3444,7 @@
 			});
 			accountSection.append(logoutBtn);
 		};
-		openPanel('Settings', 'Profile, picture, and chat look', render);
+		openPanel('Settings', 'Profile, picture, notifications, and chat look', render);
 	}
 
 	async function removeDm(dm) {
@@ -5682,6 +5873,7 @@
 		updateSendState();
 		switchRoom(publicHomeRoom());
 		openListsSocket();
+		window.setTimeout(maybePromptNotifications, 1200);
 		window.addEventListener('focus', () => {
 			openListsSocket();
 			refreshExplicitPreference();
@@ -5693,7 +5885,9 @@
 			openListsSocket();
 		});
 		window.addEventListener('storage', event => {
-			if (event.key === SETTINGS_KEY || event.key === null) refreshExplicitPreference();
+			if (event.key !== SETTINGS_KEY && event.key !== null) return;
+			refreshExplicitPreference();
+			if (notifyPanelSync) notifyPanelSync();
 		});
 		document.addEventListener('visibilitychange', () => {
 			if (document.hidden) return;

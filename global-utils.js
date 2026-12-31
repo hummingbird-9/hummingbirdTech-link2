@@ -42,6 +42,7 @@
     showRecentlyPlayed: false,
     hideGameThumbnails: false,
     showExplicitWords: false,
+    chatNotifications: false,
     logoClickGame: 'tetris',
     pastAccentColors: [],
     disguiseTitle: '',
@@ -297,6 +298,7 @@
       showRecentlyPlayed: source.showRecentlyPlayed === true,
       hideGameThumbnails: source.hideGameThumbnails === true,
       showExplicitWords: source.showExplicitWords === true,
+      chatNotifications: source.chatNotifications === true,
       logoClickGame: ['off', 'flappy', 'dino', 'snake', 'pong', 'tetris', 'chess'].includes(source.logoClickGame) ? source.logoClickGame : DEFAULTS.logoClickGame,
       pastAccentColors: Array.isArray(source.pastAccentColors)
         ? source.pastAccentColors.filter(color => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)).slice(0, 10)
@@ -1467,6 +1469,25 @@
     syncSettingsControls();
   }
 
+  function requestChatNotificationPermission() {
+    if (!('Notification' in window)) return Promise.resolve('unsupported');
+    return new Promise(resolve => {
+      let settled = false;
+      const finish = value => {
+        if (settled) return;
+        settled = true;
+        const current = Notification.permission === 'granted' || Notification.permission === 'denied' ? Notification.permission : 'default';
+        resolve(value === 'granted' || value === 'denied' || value === 'default' ? value : current);
+      };
+      try {
+        const result = Notification.requestPermission(finish);
+        if (result && typeof result.then === 'function') result.then(finish, () => finish(''));
+      } catch (_) {
+        finish('');
+      }
+    });
+  }
+
   function injectSettingsDialog() {
     const currentPage = location.pathname.split('/').pop() || 'index.html';
     if (currentPage !== 'settings.html' || document.getElementById('siteSettingsPanel')) return;
@@ -1620,6 +1641,8 @@
         <section class="settings-section"><h3>Chat</h3>
           <label class="settings-check"><input id="settingShowExplicitWords" type="checkbox"><span>Show explicit words</span></label>
           <p class="settings-description">Turn this on to show chat messages with banned words and allow them in your messages. When it is off, chat hides those messages.</p>
+          <label class="settings-check"><input id="settingChatNotifications" type="checkbox"><span>HummingChat notifications</span></label>
+          <p class="settings-description" id="settingChatNotificationsHelp">Get a browser notification for new HummingChat messages when HummingChat is in another tab or the browser is not focused. HummingChat also asks you once when you open it.</p>
         </section>
 
         <section class="settings-section"><h3>Interface</h3>
@@ -1689,6 +1712,46 @@
         control.addEventListener('change', () => updateSettingFromControl(control, key));
       }
     });
+    const chatNotifyControl = document.getElementById('settingChatNotifications');
+    const chatNotifyHelp = document.getElementById('settingChatNotificationsHelp');
+    const chatNotifyHelpDefault = chatNotifyHelp ? chatNotifyHelp.textContent : '';
+    const chatNotifySupported = 'Notification' in window;
+    if (chatNotifyControl && !chatNotifySupported) {
+      chatNotifyControl.disabled = true;
+      if (chatNotifyHelp) chatNotifyHelp.textContent = 'This browser does not support notifications.';
+    }
+    if (chatNotifyControl) {
+      chatNotifyControl.addEventListener('change', async () => {
+        if (chatNotifyHelp) chatNotifyHelp.textContent = chatNotifyHelpDefault;
+        if (!chatNotifySupported) {
+          settings.chatNotifications = false;
+          saveSettings();
+          syncSettingsControls();
+          if (chatNotifyHelp) chatNotifyHelp.textContent = 'This browser does not support notifications.';
+          return;
+        }
+        if (!chatNotifyControl.checked) {
+          settings.chatNotifications = false;
+          saveSettings();
+          syncSettingsControls();
+          return;
+        }
+        chatNotifyControl.disabled = true;
+        let permission = Notification.permission === 'granted' || Notification.permission === 'denied' ? Notification.permission : 'default';
+        if (permission === 'default') permission = await requestChatNotificationPermission();
+        chatNotifyControl.disabled = false;
+        settings.chatNotifications = permission === 'granted';
+        if (permission === 'granted') {
+          try { localStorage.setItem('humming-chat-notify-prompted', '1'); } catch (_) {}
+        }
+        saveSettings();
+        syncSettingsControls();
+        if (chatNotifyHelp) {
+          if (permission === 'denied') chatNotifyHelp.textContent = 'Notifications are blocked. Allow them for this site in your browser settings.';
+          else if (permission !== 'granted') chatNotifyHelp.textContent = 'Notifications were not enabled. Turn the switch on to try again.';
+        }
+      });
+    }
     document.querySelectorAll('[data-background-style]').forEach(button => {
       button.addEventListener('click', () => {
         const nextStyle = button.dataset.backgroundStyle;
@@ -2416,6 +2479,7 @@
   }
 
   function syncSettingsControls() {
+    const chatNotifyOn = typeof Notification !== 'undefined' && Notification.permission === 'granted' && settings.chatNotifications === true;
     const values = {
       settingBackground: settings.background, settingMovingBackground: effectiveMovingBackground(), settingSpaceBackground: settings.spaceBackground, settingAutoAccent: settings.autoAccent, settingAccent: settings.accent, settingCustomBackground: settings.customBackground,
       settingCustomAccent: settings.customAccent, settingFontScale: settings.fontScale,
@@ -2429,6 +2493,7 @@
       settingLightweight: settings.lightweight, settingContextMenu: settings.customContextMenu,
       settingShowRecentlyPlayed: settings.showRecentlyPlayed, settingHideGameThumbnails: settings.hideGameThumbnails,
       settingShowExplicitWords: settings.showExplicitWords,
+      settingChatNotifications: chatNotifyOn,
       settingLogoClickGame: settings.logoClickGame,
       settingEmergencyTemplate: settings.emergencyTemplate, settingDisguiseOnLeave: settings.disguiseOnLeave,
       settingStayDisguisedOnReturn: settings.stayDisguisedOnReturn,
