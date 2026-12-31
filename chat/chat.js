@@ -54,6 +54,10 @@
 	const RECENT_EMOJIS_KEY = 'humming-chat-recent-emojis';
 	const VOICE_VISUAL_KEY = 'humming-chat-voice-visual';
 	const NOTIFY_PROMPT_KEY = 'humming-chat-notify-prompted';
+	const GUEST_ID_KEY = 'humming-chat-guest-id';
+	const PUSH_PUBLIC_KEY = 'BAkbT3ytTavET7fo9hYX_D6tyGM4nCrbzq-WPZ1ESiZ8iFgKkUhXwsB0KzVuTAv3BQ4nHEYW7THd_j90h4qu2Jo';
+	const PUSH_SW_URL = 'notify-sw.js?v=20261231-push-v1';
+	const NOTIFY_SW_SCOPE = './';
 	const VOICE_WAVE_BARS = 16;
 	const VOICE_SPECTRO_BANDS = 24;
 	const FALLBACK_EMOJI_CATEGORIES = Object.freeze([
@@ -399,6 +403,125 @@
 		} catch (_) {}
 	}
 
+	function pushSupported() {
+		return notificationsSupported() && 'serviceWorker' in navigator && 'PushManager' in window;
+	}
+
+	function randomUuid() {
+		if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+		const bytes = crypto.getRandomValues(new Uint8Array(16));
+		bytes[6] = (bytes[6] & 0x0f) | 0x40;
+		bytes[8] = (bytes[8] & 0x3f) | 0x80;
+		const hex = [...bytes].map(value => value.toString(16).padStart(2, '0')).join('');
+		return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20);
+	}
+
+	function readGuestId() {
+		if (guestIdCache) return guestIdCache;
+		try {
+			let id = localStorage.getItem(GUEST_ID_KEY) || '';
+			if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+				id = randomUuid();
+				localStorage.setItem(GUEST_ID_KEY, id);
+			}
+			guestIdCache = id;
+			return id;
+		} catch (_) {
+			guestIdCache = randomUuid();
+			return guestIdCache;
+		}
+	}
+
+	function urlBase64ToBytes(value) {
+		const text = String(value || '').replace(/-/g, '+').replace(/_/g, '/');
+		const padded = text + '='.repeat((4 - text.length % 4) % 4);
+		const binary = atob(padded);
+		const bytes = new Uint8Array(binary.length);
+		for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+		return bytes;
+	}
+
+	function registerNotifyWorker() {
+		if (!pushSupported()) return Promise.resolve(null);
+		if (notifySwPromise) return notifySwPromise;
+		notifySwPromise = navigator.serviceWorker.register(PUSH_SW_URL, { scope: NOTIFY_SW_SCOPE }).catch(() => {
+			notifySwPromise = null;
+			return null;
+		});
+		return notifySwPromise;
+	}
+
+	function pushIdentity() {
+		return me ? 'u:' + me.id : 'g:' + readGuestId();
+	}
+
+	async function syncPushSubscription(force = false) {
+		if (!pushSupported() || !chatNotificationsActive()) {
+			pushActive = false;
+			return false;
+		}
+		const identity = pushIdentity();
+		if (!force && pushActive && pushSyncKey === identity) return true;
+		const now = Date.now();
+		if (!force && pushLastAttempt && now - pushLastAttempt < 30000) return false;
+		if (pushSyncPromise) return pushSyncPromise;
+		pushLastAttempt = now;
+		pushSyncPromise = (async () => {
+			try {
+				const reg = await registerNotifyWorker();
+				if (!reg) return false;
+				await Promise.race([
+					navigator.serviceWorker.ready.catch(() => null),
+					new Promise(resolve => window.setTimeout(resolve, 5000))
+				]);
+				let subscription = await reg.pushManager.getSubscription();
+				if (!subscription) {
+					subscription = await reg.pushManager.subscribe({
+						userVisibleOnly: true,
+						applicationServerKey: urlBase64ToBytes(PUSH_PUBLIC_KEY)
+					});
+				}
+				await api('/push/subscribe', {
+					method: 'POST',
+					body: { subscription: subscription.toJSON(), guestId: readGuestId() }
+				});
+				pushActive = true;
+				pushSyncKey = identity;
+				return true;
+			} catch (_) {
+				pushActive = false;
+				return false;
+			} finally {
+				pushSyncPromise = null;
+			}
+		})();
+		return pushSyncPromise;
+	}
+
+	function refreshPushRegistration() {
+		if (!pushSupported() || !chatNotificationsActive()) {
+			pushActive = false;
+			return;
+		}
+		if (!pushActive || pushSyncKey !== pushIdentity()) void syncPushSubscription();
+	}
+
+	async function disablePushSubscription() {
+		pushActive = false;
+		pushSyncKey = '';
+		if (!pushSupported()) return;
+		try {
+			const reg = await navigator.serviceWorker.getRegistration();
+			const subscription = reg && reg.pushManager ? await reg.pushManager.getSubscription() : null;
+			if (!subscription) return;
+			const endpoint = subscription.endpoint;
+			try {
+				await api('/push/unsubscribe', { method: 'POST', body: { endpoint, guestId: readGuestId() } });
+			} catch (_) {}
+			await subscription.unsubscribe();
+		} catch (_) {}
+	}
+
 	function requestNotificationPermission() {
 		if (!notificationsSupported()) return Promise.resolve('unsupported');
 		return new Promise(resolve => {
@@ -436,11 +559,12 @@
 		}
 		saveChatNotificationsEnabled(true);
 		markNotificationPromptSeen();
+		await syncPushSubscription(true);
 		return true;
 	}
 
 	function showChatNotification(message) {
-		if (!chatNotificationsActive()) return;
+		if (!chatNotificationsActive() || pushActive) return;
 		if (!document.hidden && document.hasFocus()) return;
 		if (isOwn(message)) return;
 		const info = currentChannelInfo();
@@ -597,6 +721,12 @@
 	let panelRenderer = null;
 	let notifyPanelSync = null;
 	let notifyPromptRetries = 0;
+	let pushActive = false;
+	let pushSyncKey = '';
+	let pushSyncPromise = null;
+	let pushLastAttempt = 0;
+	let notifySwPromise = null;
+	let guestIdCache = '';
 	let flashTimer = 0;
 	const ownIds = new Set();
 	const pending = new Map();
@@ -2511,6 +2641,38 @@
 		};
 	}
 
+	function roomForKey(roomKey) {
+		const key = typeof roomKey === 'string' ? roomKey : '';
+		if (!key) return null;
+		if (key === 'dms') return dmHomeRoom();
+		if (key.startsWith('dm:')) {
+			const dm = chatState.dms.find(item => item.room === key);
+			return dm ? dmRoomFor(dm) : null;
+		}
+		if (key.startsWith('server:public:')) {
+			const channelId = key.slice('server:public:'.length);
+			return channelId && findPublicChannel(channelId) ? makePublicRoom(channelId) : null;
+		}
+		if (key.startsWith('server:')) {
+			const rest = key.slice('server:'.length);
+			const split = rest.indexOf(':');
+			if (split <= 0) return null;
+			const server = findServer(rest.slice(0, split));
+			if (!server) return null;
+			const channel = serverChannelsOf(server).find(item => item.id === rest.slice(split + 1));
+			return channel ? serverRoom(server, channel) : null;
+		}
+		return null;
+	}
+
+	function openRoomKey(roomKey) {
+		const room = roomForKey(roomKey);
+		if (!room) return false;
+		if (room.key === currentRoom.key && panelView.hidden) return true;
+		switchRoom(room);
+		return true;
+	}
+
 	function isDmMode() {
 		return currentRoom.kind === 'dm' || currentRoom.kind === 'dms';
 	}
@@ -2926,6 +3088,7 @@
 		const nextAccess = currentRoom.kind === 'server' ? serverAccessKey(findServer(currentRoom.serverId)) : '';
 		if (wasAccess !== nextAccess && loaded) reconnectSocket();
 		updateSendState();
+		refreshPushRegistration();
 	}
 
 	function clearSession() {
@@ -2942,6 +3105,8 @@
 		} catch (_) {}
 		renderSidebar();
 		updateSendState();
+		pushSyncKey = '';
+		refreshPushRegistration();
 	}
 
 	async function refreshState(options = {}) {
@@ -3133,6 +3298,8 @@
 		input.addEventListener('change', async () => {
 			if (!input.checked) {
 				saveChatNotificationsEnabled(false);
+				pushActive = false;
+				void disablePushSubscription();
 				sync();
 				return;
 			}
@@ -5871,7 +6038,28 @@
 		await refreshPublicChannels();
 		renderSidebar();
 		updateSendState();
-		switchRoom(publicHomeRoom());
+		const initialRoomKey = new URLSearchParams(location.search).get('room') || '';
+		const initialRoom = initialRoomKey ? roomForKey(initialRoomKey) : null;
+		switchRoom(initialRoom || publicHomeRoom());
+		if (initialRoomKey) {
+			try {
+				const url = new URL(location.href);
+				url.searchParams.delete('room');
+				history.replaceState(null, '', url.pathname + url.search + url.hash);
+			} catch (_) {}
+		}
+		refreshPushRegistration();
+		if ('serviceWorker' in navigator) {
+			navigator.serviceWorker.addEventListener('message', event => {
+				const data = event.data || {};
+				if (data.type === 'humming-notify-state-request') {
+					const port = event.ports && event.ports[0];
+					if (port) port.postMessage({ roomKey: currentRoom.key, hidden: document.hidden, focused: document.hasFocus() });
+					return;
+				}
+				if (data.type === 'humming-notify-open') openRoomKey(data.roomKey);
+			});
+		}
 		openListsSocket();
 		window.setTimeout(maybePromptNotifications, 1200);
 		window.addEventListener('focus', () => {
@@ -5888,6 +6076,8 @@
 			if (event.key !== SETTINGS_KEY && event.key !== null) return;
 			refreshExplicitPreference();
 			if (notifyPanelSync) notifyPanelSync();
+			if (chatNotificationsActive()) refreshPushRegistration();
+			else void disablePushSubscription();
 		});
 		document.addEventListener('visibilitychange', () => {
 			if (document.hidden) return;
